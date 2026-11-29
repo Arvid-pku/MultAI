@@ -39,15 +39,13 @@ section {
 
 .muted.small { font-size: 12px; margin-top: var(--space-3); }
 
-.plans-grid,
 .crew-config {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--space-3);
   margin-top: var(--space-4);
 }
 
-.plan-row,
 .crew-config-row {
   display: flex;
   justify-content: space-between;
@@ -56,16 +54,12 @@ section {
   border: 1px solid var(--divider);
   border-radius: var(--radius);
   background: var(--surface-raised);
+  cursor: pointer;
 }
+
+.crew-config-row:hover { border-color: var(--divider-strong); }
 
 .provider-name { color: var(--text); font-weight: 500; font-size: 14px; }
-
-.plan-value {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-}
 
 .toggle {
   position: relative;
@@ -101,19 +95,22 @@ section {
   flex-wrap: wrap;
 }
 
-.btn-ghost {
-  background: none;
-  border: 1px solid var(--divider-strong);
-  border-radius: var(--radius);
-  padding: 8px 16px;
-  font-family: var(--font-ui);
-  font-size: 13px;
-  color: var(--text);
-  cursor: pointer;
-  transition: all var(--duration) var(--ease);
+.toggle:focus-visible { border-radius: 999px; }
+
+.shortcuts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-3) var(--space-5);
+  margin: var(--space-4) 0 0;
+  font-size: 14px;
+  align-items: baseline;
 }
 
-.btn-ghost:hover { background: var(--surface); border-color: var(--text-muted); }
+.shortcuts dt { white-space: nowrap; color: var(--text-muted); }
+.shortcuts dd { margin: 0; color: var(--text); }
 
-.btn-danger { color: var(--accent); border-color: var(--accent-soft); }
-.btn-danger:hover { background: var(--accent-soft); border-color: var(--accent); }
+@media (max-width: 560px) {
+  .page { padding: var(--space-6) var(--space-4); }
+  .shortcuts { grid-template-columns: 1fr; row-gap: var(--space-1); }
+  .shortcuts dd { margin-bottom: var(--space-2); }
+}
