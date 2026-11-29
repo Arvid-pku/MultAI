@@ -35,8 +35,8 @@ The text box is at the bottom of both views. The chips under it choose the model
 
 ## Features
 
-- **Live answers**: four answers fit side by side at 1440 px; with more models, no column is narrower than 320 px and a strip above the answers says which are shown, with Previous and Next. At 800 px two columns fit.
-- **Per answer**: Copy (as Markdown when the site offers its own copy button), Quote into the next prompt (the selected part, or the whole answer), Read alone (one answer at reading width, with previous and next model), and Open site (switches to that site in the Sites view).
+- **Live answers**: four answers fit side by side at 1440 px; with more models, no column is narrower than 320 px and a strip above the answers says which are shown, with Previous and Next. At 800 px two columns fit. When an answer is taller than the window, the round's columns are limited to the window height and scroll on their own with the model's name pinned at the top; a column that is being written follows the new text unless you scroll up in it.
+- **Per answer**: Copy (as Markdown when the site offers its own copy button), Quote into the next prompt (the selected part, or the whole answer), Read alone (one answer at reading width, with previous and next model), Read again (reads the site's last reply now, the way out of any misread), and Open site (switches to that site in the Sites view).
 - **Per round**: Copy as Markdown, Export as a `.md` file, and **Ask one model to judge**: an editor opens inside the round with a judging prompt composed from the answers you tick; choose the judge, edit the prompt, send. The verdict appears in the same round as "Verdict by …", read live like any answer.
 
 ![Judging inside the round](figures/judge.png)
@@ -52,7 +52,7 @@ The text box is at the bottom of both views. The chips under it choose the model
 - **New chat** and **Temporary chat** start a fresh conversation on every selected site; the temporary one uses each site's temporary or incognito mode where it exists (ChatGPT, Claude, Gemini, Grok, Qwen) and says which sites have none.
 - **Attachments**: drag, paste or click Attach (32 MB per file). Files go to every selected site that accepts uploads.
 - **Saved prompts**: save and reuse frequent prompts locally.
-- **Sites view**: Tiles (1 to 4 per row) or Tabs; per site New chat, Reload, Open in tab, Focus (show this site alone) and Quote (the text selected in that site). A site that does not answer within 20 seconds offers Retry and Open in new tab. Turning a model off and on again does not reload its site.
+- **Sites view**: Tiles (1 to 4 per row; one row fills the height, several rows are at least 560 px tall and scroll) or Tabs; per site New chat, Reload, Open in tab, Focus (show this site alone) and Quote (the text selected in that site). A site that does not answer within 20 seconds offers Retry and Open in new tab. Turning a model off and on again does not reload its site.
 
 ![The Sites view](figures/sites.png)
 
@@ -60,9 +60,9 @@ The text box is at the bottom of both views. The chips under it choose the model
 
 ## When a site cannot be read
 
-Provider sites change their pages often, so reading is built to fail safely. Sending, New chat and Temporary chat use the same path as before and do not depend on reading. If MultAI cannot find an answer on a page, cannot tell whether the model is still writing, or nothing appears within 30 seconds, that answer's column says so in plain words and offers **Open the site**; the other columns are unaffected. Reading stops after 5 minutes in any case. The selectors at the top of `src/providers/<provider>/content.js` are the place to look when a site changes.
+Provider sites change their pages often, so reading is built to fail safely. Sending, New chat and Temporary chat use the same path as before and do not depend on reading. If MultAI cannot find an answer on a page, or nothing appears within 30 seconds, that answer's column says so in plain words and offers **Open the site**; MultAI keeps checking slowly for 5 minutes and switches the column to "writing" if a reply appears. The other columns are unaffected. Every answer has **Read again**. The selectors at the top of `src/providers/<provider>/content.js` are the place to look when a site changes.
 
-How an answer is read: while the model writes, MultAI polls the page about once a second for the plain text of the last reply (it never clicks anything then), and tells a new reply from the previous one by the number of reply elements and their text. When the site's stop button has gone and the text has stopped changing, MultAI reads the answer once more through the site's own copy button, if it has one, to get Markdown.
+How an answer is read: while the model writes, MultAI polls the page about once a second for the plain text of the last reply (it never clicks anything then), and tells a new reply from the previous one by the number of reply elements and their text. An answer is finished when the site's stop button, seen during this answer, has gone and the text has stopped changing; if the stop button was never seen, the text must stay unchanged for 8 seconds, because models pause to think or search. MultAI then reads the answer once more through the site's own copy button, if it has one, to get Markdown. For 40 seconds after that it checks a few more times (read-only); if the site wrote on, the answer is reopened and read to its end.
 
 ## Privacy
 
@@ -116,7 +116,7 @@ These are the paths the code takes; they are tested against stub pages, and real
 
 - Chrome extension, Manifest V3, plain JavaScript and CSS, no build step.
 - Each provider site is an iframe. A per-provider content script handles prompt insertion, send, new chat and reading the last reply.
-- In the Answers view the provider frames stay mounted at full size underneath the opaque reading layer, because Chrome throttles rendering in cross-origin frames that are hidden or off screen and some sites stop updating then.
+- In the Answers view the provider frames stay mounted at full size underneath the opaque reading layer, because Chrome throttles rendering in cross-origin frames that are hidden or off screen and some sites stop updating then. The covered frames are taken out of the tab order and the accessibility tree but are never made inert, because the content scripts focus each site's editor while they type a prompt; the cockpit takes focus back afterwards.
 - Answers are rendered by a small Markdown renderer (`src/cockpit/markdown.js`) that builds DOM nodes; text from a provider page is never inserted as HTML, and links are limited to http and https.
 - `declarativeNetRequest` removes the `X-Frame-Options`, `Content-Security-Policy` and cross-origin isolation headers (COOP, COEP, CORP, `Permissions-Policy`) from frame (`sub_frame`) responses of the seven provider domains so the cockpit page can host them. Pages opened in a normal tab keep their headers. A provider page framed by any other site would also lose them while the extension is enabled.
 - The cockpit and the content scripts talk with `window.postMessage`. The cockpit identifies each frame by its window and checks that replies come from the provider's own domain.

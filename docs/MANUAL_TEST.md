@@ -20,10 +20,14 @@ lines that start with `[multai]`.
 3. **First question.** Click **Answers**. Type
    `How do I reverse a list in Python? Show a short code example and a small table.`
    and press Cmd/Ctrl+Enter.
+   Right after pressing the keys, type `abc` without clicking anything.
    Expected: a round appears at once with seven columns (four visible, a strip
    says "Showing 1–4 of 7"); each column goes from "waiting" to "writing" with
-   text growing, then "finished" with a time and a word count.
-   If not: for each site, the state it ends in and the note text in its column.
+   text growing, then "finished" with a time and a word count. `abc` appears
+   in the cockpit text box (not in any site), and every site received the
+   full prompt (check in Sites).
+   If not: for each site, the state it ends in and the note text in its
+   column; where `abc` went; which site received an empty or partial prompt.
 
 4. **Formatting.** Look at the finished answers.
    Expected: code is in a grey code block, tables are tables, lists are lists
@@ -32,10 +36,18 @@ lines that start with `[multai]`.
    If not: the site, and whether the column shows the previous answer, a
    partial answer, or text from the page that is not the answer.
 
-5. **Follow-up.** Ask `Now do the same for a string.`
+5. **Follow-up and a long answer.** Delete `abc`. In ChatGPT or another site
+   with a reasoning model, choose that model in the Sites view, then ask in
+   Answers: `Think carefully, then explain in about 800 words how Python lists
+   are stored in memory.`
    Expected: a second round below the first; the first round does not change;
-   every column of round 2 shows the new answer, not round 1's.
-   If not: the site whose column shows the old answer.
+   every column shows the new answer, not round 1's. The reasoning model's
+   column stays "writing" through its pauses and, when finished, ends with
+   the same last sentence as the site shows (compare in Sites). Long columns
+   scroll on their own with the model name pinned at the top and "More below"
+   at the bottom edge. If a column looks cut off, **Read again** fixes it.
+   If not: the site, whether the column was cut off (and where), and whether
+   Read again fixed it.
 
 6. **Columns.** Click **Next** in the strip, then **Read alone** on one answer,
    then **Back to all answers**. Press Alt(Option)+2.

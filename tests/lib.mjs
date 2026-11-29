@@ -10,11 +10,17 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-// Directory whose node_modules contains Playwright (no npm install in this
-// repository). Override with MULTAI_PLAYWRIGHT_DIR.
-const PW_DIR = process.env.MULTAI_PLAYWRIGHT_DIR || '/Users/xunjianyin/Documents/projects/Overleaf-Bib-Helper/';
-const require = createRequire(PW_DIR.endsWith('/') ? PW_DIR : PW_DIR + '/');
-const { chromium } = require('playwright');
+// Playwright is not installed in this repository. It is taken from
+// MULTAI_PLAYWRIGHT_DIR (a folder whose node_modules contains playwright) if
+// set, otherwise from normal module resolution.
+async function loadChromium() {
+  const dir = process.env.MULTAI_PLAYWRIGHT_DIR;
+  if (dir) return createRequire(path.join(path.resolve(dir), 'index.js'))('playwright').chromium;
+  try { return (await import('playwright')).chromium; } catch (_) { /* fall through */ }
+  console.error('Playwright not found: set MULTAI_PLAYWRIGHT_DIR to a folder whose node_modules contains playwright (see tests/README.md).');
+  process.exit(2);
+}
+const chromium = await loadChromium();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, '..');
@@ -50,6 +56,9 @@ const DOM = {
 
 // How long each stub takes to write its answer, in ms (different speeds).
 const DURATION = { chatgpt: 4000, claude: 3000, gemini: 4500, grok: 5000, meta: 3500, deepseek: 3500, qwen: 3200 };
+
+// A long neutral answer (about 900 words) for the 'long' scenario.
+const LONG = Array.from({ length: 12 }, (_, k) => `Part ${k + 1}. ` + 'Reversing a list can be done in place or by making a copy, and the right choice depends on whether other code still needs the original order of the items. '.repeat(2) + 'Slicing with a negative step makes a new list, while the reverse method changes the list itself and returns nothing.').join('\n\n');
 
 // Neutral sample answers to a harmless question. The stubs never put
 // statements about real products or people into the mouths of named models.
@@ -101,7 +110,8 @@ const SAMPLES = {
 };
 
 // What a stub answers to a prompt.
-function replyFor(id, prompt, n) {
+function replyFor(id, prompt, n, scenario) {
+  if (scenario === 'long' && /reverse a list/i.test(prompt)) return LONG;
   if (/^Several AI models answered/.test(prompt)) {
     return 'Sample verdict from the test harness.\n\n- Answer 1 shows three methods and a table.\n- Answer 2 is shorter and also correct.\n\nBoth answers are correct; Answer 1 is more complete.';
   }
@@ -172,6 +182,7 @@ function stubHtml(id, scenario) {
   const replyFor = ${replyFor.toString().replace(/<\/script/gi, '<\\/script')};
   const displayText = ${displayText.toString()};
   const SAMPLES = ${JSON.stringify(SAMPLES)};
+  const LONG = ${JSON.stringify(LONG)};
   const composer = document.querySelector('main textarea, main [contenteditable="true"]');
   const send = document.getElementById('stub-send');
   const input = document.querySelector('input[type=file]');
@@ -187,34 +198,77 @@ function stubHtml(id, scenario) {
     user.className = 'user-msg';
     user.textContent = text;
     thread.appendChild(user);
+    typedOnce = false;
     if (SCENARIO === 'noanswer') return;          // accepts the prompt, never answers
     n++;
-    const md = replyFor(${JSON.stringify(id)}, text, n);
-    const shown = displayText(md);
-    const stop = html(STOP);
-    setTimeout(() => {
-      document.querySelector('main').appendChild(stop);
-      const [tag, ...attrs] = REPLY_TAG.split(' ');
-      const el = document.createElement(tag);
-      for (const a of attrs) { const m = /([\\w-]+)="([^"]*)"/.exec(a); if (m) el.setAttribute(m[1], m[2]); }
-      el.setAttribute('data-reply', '');
-      thread.appendChild(el);
-      const steps = Math.max(6, Math.round(DURATION / 200));
-      let i = 0;
-      const t = setInterval(() => {
-        i++;
-        el.textContent = shown.slice(0, Math.ceil(shown.length * i / steps));
-        if (i < steps) return;
-        clearInterval(t);
-        stop.remove();
-        if (COPY) {
-          const c = html(COPY);
-          c.addEventListener('click', () => { window.__copies++; navigator.clipboard.writeText(md); });
-          el.after(c);
-        }
-      }, DURATION / steps);
-    }, 300);
+    const md = replyFor(${JSON.stringify(id)}, text, n, SCENARIO);
+    generate(md);
   });
+
+  // Scenarios: default (stop button while writing, copy button after),
+  // 'nostop' (no stop button; pauses 5 s in the middle), 'resume' (looks
+  // finished, then writes on 6 s later), 'late' (starts after 35 s), 'long'.
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function grow(el, from, to, ms) {
+    const steps = Math.max(6, Math.round(ms / 200));
+    for (let i = 1; i <= steps; i++) {
+      await sleep(ms / steps);
+      el.textContent = from + to.slice(0, Math.ceil(to.length * i / steps));
+    }
+  }
+  async function generate(md) {
+    const stop = SCENARIO === 'nostop' ? null : html(STOP);
+    let copyMd = md;
+    let copyBtn = null;
+    const showCopy = (el) => {
+      if (!COPY || copyBtn) return;
+      copyBtn = html(COPY);
+      copyBtn.addEventListener('click', () => { window.__copies++; navigator.clipboard.writeText(copyMd); });
+      el.after(copyBtn);
+    };
+    await sleep(SCENARIO === 'late' ? 35000 : 300);
+    if (stop) document.querySelector('main').appendChild(stop);
+    const [tag, ...attrs] = REPLY_TAG.split(' ');
+    const el = document.createElement(tag);
+    for (const a of attrs) { const m = /([\\w-]+)="([^"]*)"/.exec(a); if (m) el.setAttribute(m[1], m[2]); }
+    el.setAttribute('data-reply', '');
+    thread.appendChild(el);
+    const shown = displayText(md);
+    if (SCENARIO === 'nostop') {
+      const half = Math.floor(shown.length / 2);
+      await grow(el, '', shown.slice(0, half), DURATION / 2);
+      await sleep(5000);
+      await grow(el, shown.slice(0, half), shown.slice(half), DURATION / 2);
+    } else if (SCENARIO === 'resume') {
+      const cut = md.indexOf('\\n\\n') > 0 ? md.indexOf('\\n\\n') : Math.floor(md.length / 2);
+      copyMd = md.slice(0, cut);
+      const first = displayText(copyMd);
+      await grow(el, '', first, DURATION);
+      stop.remove();
+      showCopy(el);
+      await sleep(6000);
+      document.querySelector('main').appendChild(stop);
+      copyMd = md;
+      await grow(el, first, shown.slice(first.length), DURATION);
+    } else {
+      await grow(el, '', shown, SCENARIO === 'long' ? 5000 : DURATION);
+    }
+    if (stop) stop.remove();
+    showCopy(el);
+  }
+
+  // Record, when the runtime starts typing, whether the composer has focus.
+  window.__typing = [];
+  let typedOnce = false;
+  const record = () => {
+    if (typedOnce) return;
+    typedOnce = true;
+    window.__typing.push({ active: document.activeElement === composer, hasFocus: document.hasFocus() });
+  };
+  if (composer) {
+    composer.addEventListener('beforeinput', record, true);
+    composer.addEventListener('input', record, true);
+  }
 })();
 </script>${scripts}</body></html>`;
 }

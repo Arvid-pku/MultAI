@@ -35,8 +35,8 @@ MultAI 是一个 Chrome 扩展：把一个提示词同时发给多个 AI 聊天�
 
 ## 功能
 
-- **实时回答**：1440 px 宽时四个回答并排；模型更多时每列不窄于 320 px，回答上方的条显示当前看到哪几个，并有 Previous 和 Next。800 px 宽时显示两列。
-- **单个回答**：Copy（网站有复制按钮时复制为 Markdown）、Quote（把选中的部分或整段回答引用到下一个提示词）、Read alone（单独以阅读宽度显示，可切换上一个和下一个模型）、Open site（切到 Sites 视图中的该网站）。
+- **实时回答**：1440 px 宽时四个回答并排；模型更多时每列不窄于 320 px，回答上方的条显示当前看到哪几个，并有 Previous 和 Next。800 px 宽时显示两列。回答比窗口还高时，这一轮的各列限制为窗口高度，各自滚动，模型名称固定在列顶；正在写的列会跟随新文字，除非你在这一列里往上滚动了。
+- **单个回答**：Copy（网站有复制按钮时复制为 Markdown）、Quote（把选中的部分或整段回答引用到下一个提示词）、Read alone（单独以阅读宽度显示，可切换上一个和下一个模型）、Read again（立即重新读取网站上的最后一条回复，用来纠正任何读错的情况）、Open site（切到 Sites 视图中的该网站）。
 - **一轮**：Copy as Markdown、导出 `.md` 文件，以及 **Ask one model to judge**：在这一轮里打开编辑器，用你勾选的回答组成评判提示词；选择评判模型，修改提示词，发送。评判结果以 “Verdict by …” 出现在同一轮里，和其他回答一样实时读取。
 
 ![在一轮内评判](figures/judge.png)
@@ -52,7 +52,7 @@ MultAI 是一个 Chrome 扩展：把一个提示词同时发给多个 AI 聊天�
 - **New chat** 和 **Temporary chat** 在所有选中的网站开始新对话；临时对话使用各网站自己的临时或无痕模式（ChatGPT、Claude、Gemini、Grok、Qwen），并说明哪些网站没有这个模式。
 - **附件**：拖入、粘贴或点 Attach（单个文件 32 MB 以内），发送给所有接受上传的选中网站。
 - **Saved prompts**：在本地保存常用提示词。
-- **Sites 视图**：平铺（每行 1 到 4 个）或标签页；每个网站有 New chat、Reload、Open in tab、Focus（只显示这个网站）和 Quote（引用在该网站中选中的文字）。20 秒内没有响应的网站会提供 Retry 和 Open in new tab。关掉再打开一个模型不会重新加载它的网站。
+- **Sites 视图**：平铺（每行 1 到 4 个；只有一行时占满高度，多行时每行至少 560 px 并可滚动）或标签页；每个网站有 New chat、Reload、Open in tab、Focus（只显示这个网站）和 Quote（引用在该网站中选中的文字）。20 秒内没有响应的网站会提供 Retry 和 Open in new tab。关掉再打开一个模型不会重新加载它的网站。
 
 ![Sites 视图](figures/sites.png)
 
@@ -60,9 +60,9 @@ MultAI 是一个 Chrome 扩展：把一个提示词同时发给多个 AI 聊天�
 
 ## 网站读不出来时
 
-网站页面经常变化，所以读取设计成出错时也安全。发送、New chat 和 Temporary chat 走的仍是原来的路径，不依赖读取。如果 MultAI 在页面上找不到回答、判断不了模型是否还在写，或者 30 秒内没有任何回答出现，这一列会用直白的话说明情况，并提供 **Open the site**；其他列不受影响。读取最多持续 5 分钟。网站改版时，先看 `src/providers/<provider>/content.js` 顶部的选择器。
+网站页面经常变化，所以读取设计成出错时也安全。发送、New chat 和 Temporary chat 走的仍是原来的路径，不依赖读取。如果 MultAI 在页面上找不到回答，或者 30 秒内没有任何回答出现，这一列会用直白的话说明情况，并提供 **Open the site**；MultAI 会在 5 分钟内继续慢速检查，一旦出现回复就把这一列切回“正在写”。其他列不受影响。每个回答都有 **Read again**。网站改版时，先看 `src/providers/<provider>/content.js` 顶部的选择器。
 
-读取方法：模型写作时，MultAI 大约每秒读一次页面上最后一条回复的纯文本（这时不点击任何东西），用回复元素的数量和文本区分新回复和上一轮的回复。网站的停止按钮消失、文本不再变化后，如果网站有自己的复制按钮，MultAI 再通过它读一次，拿到 Markdown。
+读取方法：模型写作时，MultAI 大约每秒读一次页面上最后一条回复的纯文本（这时不点击任何东西），用回复元素的数量和文本区分新回复和上一轮的回复。只有在这次回答中见过网站的停止按钮、并且按钮消失、文本不再变化时，才算写完；如果从没见过停止按钮，文本必须 8 秒不变，因为模型会停下来思考或搜索。之后如果网站有自己的复制按钮，MultAI 再通过它读一次，拿到 Markdown。此后 40 秒内还会只读地检查几次；如果网站又继续写，这个回答会重新打开并读到结束。
 
 ## 隐私
 
@@ -116,7 +116,7 @@ MultAI 是一个 Chrome 扩展：把一个提示词同时发给多个 AI 聊天�
 
 - Chrome 扩展，Manifest V3，纯 JavaScript 和 CSS，无构建步骤。
 - 每个网站是一个 iframe，由各自的 content script 负责输入提示词、发送、新对话和读取最后一条回复。
-- 在 Answers 视图中，网站 iframe 保持挂载和完整尺寸，位于不透明的阅读层下面：Chrome 会降低隐藏或在屏幕外的跨源 iframe 的渲染，有些网站这时会停止更新页面。
+- 在 Answers 视图中，网站 iframe 保持挂载和完整尺寸，位于不透明的阅读层下面：Chrome 会降低隐藏或在屏幕外的跨源 iframe 的渲染，有些网站这时会停止更新页面。被遮住的 iframe 不在 Tab 顺序和无障碍树中，但从不设为 inert，因为 content script 输入提示词时要让网站的编辑器获得焦点；之后驾驶舱会把焦点拿回来。
 - 回答由一个小型 Markdown 渲染器（`src/cockpit/markdown.js`）构建 DOM 节点；网站页面的文字从不作为 HTML 插入，链接只允许 http 和 https。
 - `declarativeNetRequest` 只对七个网站的 iframe（`sub_frame`）响应去掉 `X-Frame-Options`、`Content-Security-Policy` 以及跨源隔离相关的响应头；普通标签页保留这些头。
 - 驾驶舱和 content script 通过 `window.postMessage` 通信，驾驶舱按 iframe 的窗口识别网站，并检查回复来自该网站自己的域名。

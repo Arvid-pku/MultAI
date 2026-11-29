@@ -1,7 +1,7 @@
 // End-to-end tests of the cockpit and the settings page against stub
 // providers (see lib.mjs). Every check asserts a result. Usage:
 //   node tests/test-cockpit.mjs [section ...]
-// Sections: firstrun answers failsafe judge history sites keys layout composer errors options
+// Sections: firstrun answers judge history failsafe errors focus reading long sites keys composer layout options
 import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
@@ -133,8 +133,9 @@ if (run('answers') || run('judge') || run('history')) {
 
   // Reading has stopped: no more peek messages once finished.
   const peeks = async () => (await stubEval(page, 'chatgpt', () => window.__received.filter(t => t === 'multai:peek-reply').length));
-  const p1 = await peeks(); await page.waitForTimeout(2000); const p2 = await peeks();
-  check('answers: polling stops when the answer is finished', p1 === p2, `${p1} -> ${p2}`);
+  const p1 = await peeks(); await page.waitForTimeout(3000); const p2 = await peeks();
+  check('answers: after finishing only the slow watch reads the page (no fast polling)', p2 - p1 <= 2, `${p1} -> ${p2}`);
+  check('answers: a short round keeps its natural height (no column scrolling)', !(await page.$eval('#conversation .round', r => r.classList.contains('is-tall'))));
 
   // Round 2: markup in a reply must stay text.
   const before = r1.map(a => a.text);
@@ -357,7 +358,13 @@ if (run('sites')) {
   check('sites: back in the Sites view after an even number of switches', (await page.getAttribute('body', 'data-view')) === 'sites');
   const tiles = await page.$$eval('.pane:not(.is-hidden)', ps => ps.map(p => p.getBoundingClientRect()).map(r => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]));
   check('sites: tiles 3 per row by default, no overlap', tiles.length === 4 && tiles[0][1] === tiles[2][1] && tiles[3][1] > tiles[0][1] + tiles[0][3] - 1, JSON.stringify(tiles));
+  const stageInfo = await page.evaluate(() => { const s = document.getElementById('sites'); return { client: s.clientHeight, scroll: s.scrollHeight }; });
+  check('sites: with two rows each tile is at least 560 px tall and the stage scrolls', tiles.every(t => t[3] >= 555) && stageInfo.scroll > stageInfo.client, JSON.stringify({ tiles, stageInfo }));
   await page.screenshot({ path: path.join(OUT, 'sites-4-1440x900.png') });
+  await page.click('[data-per-row="4"]');
+  const oneRow = await page.$$eval('.pane:not(.is-hidden)', ps => ps.map(p => Math.round(p.getBoundingClientRect().height)));
+  const fullH = await page.evaluate(() => document.getElementById('sites').clientHeight - document.getElementById('sites-bar').offsetHeight - 16);
+  check('sites: tiles that fit in one row take the full stage height', oneRow.every(hh => Math.abs(hh - fullH) <= 2), JSON.stringify({ oneRow, fullH }));
   await page.click('[data-per-row="2"]');
   check('sites: 2 per row', (await page.$eval('#grid', g => getComputedStyle(g).gridTemplateColumns.split(' ').length)) === 2);
   await page.click('[data-layout="tabs"]');
@@ -400,6 +407,131 @@ if (run('sites')) {
   await page.waitForSelector('#chips .chip');
   check('sites: layout and view survive a reload', (await page.getAttribute('body', 'data-view')) === 'sites' && (await page.$eval('#grid', g => g.dataset.mode)) === 'tabs' && (await page.getAttribute('[data-layout="tabs"]', 'aria-pressed')) === 'true');
   check('sites: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+  await ctx.close();
+}
+
+if (run('focus')) {
+  const CE = ['chatgpt', 'claude', 'gemini'];   // stubs with a contenteditable composer, which the runtime focuses
+  const { page, problems, ctx } = await openCockpit(browser, { storage: answersState });
+  await waitReady(page, FOUR);
+  await page.waitForTimeout(500);
+  const cover = await page.evaluate(() => ({ inert: document.getElementById('sites').inert || [...document.querySelectorAll('#sites iframe')].some(f => f.closest('[inert]')), tab: [...document.querySelectorAll('#sites iframe')].every(f => f.getAttribute('tabindex') === '-1'), hidden: document.getElementById('sites').getAttribute('aria-hidden') }));
+  check('focus: covered frames are not inert, are out of the tab order and hidden from assistive tech', !cover.inert && cover.tab && cover.hidden === 'true', JSON.stringify(cover));
+  await sendPrompt(page, Q1);
+  await page.waitForTimeout(1000);
+  const typedA = {};
+  for (const id of CE) typedA[id] = await stubEval(page, id, () => window.__typing[window.__typing.length - 1]);
+  check('focus: from Answers, each site editor had focus while the prompt was typed', CE.every(id => typedA[id]?.active && typedA[id]?.hasFocus), JSON.stringify(typedA));
+  check('focus: one second after sending from Answers the composer has focus', (await page.evaluate(() => document.activeElement.id)) === 'prompt' && await page.evaluate(() => document.hasFocus()));
+  await page.keyboard.type('next question');
+  check('focus: keys typed after sending land in the composer', (await page.inputValue('#prompt')) === 'next question');
+  await page.fill('#prompt', '');
+  await waitRound(page, 0);
+  // A covered site that focuses its own input gets focus taken back.
+  await page.focus('#history-btn');
+  await stubEval(page, 'claude', () => document.querySelector('[contenteditable="true"]').focus());
+  await page.waitForTimeout(300);
+  check('focus: a covered site that takes focus gives it back to the cockpit', (await page.evaluate(() => document.activeElement.id)) === 'history-btn' && !(await stubEval(page, 'claude', () => document.hasFocus())));
+  // Tab from the composer never enters a covered frame.
+  await page.focus('#prompt');
+  const seen = [];
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press(i % 2 ? 'Tab' : 'Tab');
+    const tag = await page.evaluate(() => document.activeElement.tagName + (document.hasFocus() ? '' : ':out'));
+    const inFrame = [];
+    for (const id of FOUR) if (await stubEval(page, id, () => document.hasFocus())) inFrame.push(id);
+    seen.push(tag + (inFrame.length ? `>${inFrame.join(',')}` : ''));
+  }
+  check('focus: Tab from the composer never moves focus into a covered frame', seen.every(t => !t.startsWith('IFRAME') && !t.includes('>')), seen.join(' '));
+  // From the Sites view the editors also get focus while typing.
+  await page.click('[data-view-btn="sites"]');
+  await page.fill('#prompt', 'Show the markup test, please.');
+  await page.click('#send');
+  await page.waitForTimeout(1000);
+  const typedS = {};
+  for (const id of CE) typedS[id] = await stubEval(page, id, () => window.__typing[window.__typing.length - 1]);
+  check('focus: from Sites, each site editor had focus while the prompt was typed', CE.every(id => typedS[id]?.active && typedS[id]?.hasFocus) && CE.every(id => typedS[id] !== typedA[id]), JSON.stringify(typedS));
+  check('focus: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+  await ctx.close();
+}
+
+if (run('reading')) {
+  // chatgpt: no stop button, pauses 5 s mid-answer; claude: writes on 6 s
+  // after it looked finished; gemini: starts after 35 s; grok: normal.
+  const scenarios = { chatgpt: 'nostop', claude: 'resume', gemini: 'late' };
+  const { page, problems, ctx } = await openCockpit(browser, { storage: answersState, scenarios });
+  await waitReady(page, FOUR);
+  await page.waitForTimeout(500);
+  await sendPrompt(page, Q1);
+  const t0 = Date.now();
+  const history = { chatgpt: [], claude: [], gemini: [], grok: [] };
+  const stateOf = () => page.$$eval('#conversation .round .round-answers > .answer', as => Object.fromEntries(as.map(a => [a.dataset.provider, a.dataset.state])));
+  while (Date.now() - t0 < 52000) {
+    const st = await stateOf();
+    for (const id of FOUR) if (history[id][history[id].length - 1] !== st[id]) history[id].push(st[id]);
+    if (Date.now() - t0 > 4800 && Date.now() - t0 < 6500) {
+      const c = st.chatgpt;
+      if (!history.chatgptMid) history.chatgptMid = c;
+    }
+    await page.waitForTimeout(250);
+  }
+  const final = await answers(page, 0);
+  const get = id => final.find(a => a.id === id);
+  check('reading: a site without a stop button that pauses 5 s is not finished early', history.chatgptMid === 'writing' && !history.chatgpt.slice(0, history.chatgpt.indexOf('finished')).includes('finished') && history.chatgpt.filter(x => x === 'finished').length === 1 && get('chatgpt').text.includes('Use slicing when you need a copy.'), JSON.stringify({ h: history.chatgpt, mid: history.chatgptMid, end: get('chatgpt').text.slice(-60) }));
+  check('reading: a site that writes on after looking finished is reopened and ends with the full text', history.claude.join(',').includes('finished,writing') && get('claude').state === 'finished' && get('claude').text.includes('do not assign its result') && get('claude').text.includes('Use slicing'), JSON.stringify({ h: history.claude, text: get('claude').text }));
+  check('reading: a reply that appears after 35 s ends "finished"', history.gemini.includes('failed') && get('gemini').state === 'finished' && get('gemini').text.includes('reversed(items)'), JSON.stringify({ h: history.gemini, note: get('gemini').note }));
+  const saved = ((await getStorage(page))['multai.history'] || [])[0];
+  check('reading: the stored round has the reopened and late answers in full', saved && saved.answers.find(a => a.id === 'claude').text.includes('do not assign its result') && saved.answers.find(a => a.id === 'gemini').state === 'finished', JSON.stringify(saved?.answers.map(a => [a.id, a.state])));
+  const peeks = () => stubEval(page, 'grok', () => window.__received.filter(t => t === 'multai:peek-reply').length);
+  const q1 = await peeks(); await page.waitForTimeout(2500); const q2 = await peeks();
+  check('reading: after the slow watch ends nothing polls the site', q1 === q2, `${q1} -> ${q2}`);
+  // Read again repairs a column the test has cut.
+  const grokBody = '#conversation .answer[data-provider="grok"] .answer-body';
+  await page.$eval(grokBody, b => { b.textContent = 'cut'; });
+  const copiesBefore = await stubEval(page, 'grok', () => window.__copies);
+  await page.click('#conversation .answer[data-provider="grok"] [data-act="read-again"]');
+  await page.waitForTimeout(800);
+  const repaired = await page.$eval(grokBody, b => b.textContent);
+  check('reading: Read again reads the site now and repairs the column (one copy click)', repaired.includes('Short answer') && repaired.includes('items.reverse()') && (await stubEval(page, 'grok', () => window.__copies)) === copiesBefore + 1, repaired.slice(0, 80));
+  check('reading: every answer has a Read again action', (await page.$$('#conversation .answer [data-act="read-again"]')).length === 4);
+  check('reading: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+  await ctx.close();
+}
+
+if (run('long')) {
+  const { page, problems, ctx } = await openCockpit(browser, { storage: answersState, scenarios: { chatgpt: 'long', claude: 'long' } });
+  await waitReady(page, FOUR);
+  await page.waitForTimeout(500);
+  await sendPrompt(page, Q1);
+  await page.waitForTimeout(4200);
+  const follow = await page.$eval('#conversation .answer[data-provider="chatgpt"]', a => ({ state: a.dataset.state, top: a.scrollTop, tall: a.closest('.round').classList.contains('is-tall') }));
+  check('long: while written, a long column follows the new text', follow.state === 'writing' && follow.tall && follow.top > 100, JSON.stringify(follow));
+  await waitRound(page, 0, 40000);
+  await page.evaluate(() => { const r = document.querySelector('#conversation .round'); const st = document.getElementById('answers'); st.scrollTop += r.querySelector('.round-answers').getBoundingClientRect().top - st.getBoundingClientRect().top; });
+  await page.evaluate(() => { for (const a of document.querySelectorAll('#conversation .answer')) a.scrollTop = 0; });
+  await page.waitForTimeout(200);
+  const info = await page.evaluate(() => {
+    const st = document.getElementById('answers').getBoundingClientRect();
+    const cols = [...document.querySelectorAll('#conversation .round-answers > .answer')];
+    return { stageH: st.height, heights: cols.map(c => Math.round(c.getBoundingClientRect().height)), more: cols.map(c => c.classList.contains('has-more')) };
+  });
+  check('long: columns are limited to the stage height, with a "more below" cue on the long ones', info.heights.every(hh => hh <= info.stageH) && info.more[0] && info.more[1] && !info.more[3], JSON.stringify(info));
+  await page.screenshot({ path: path.join(OUT, 'answers-long-1440x900.png') });
+  const claudeTop = await page.$eval('#conversation .answer[data-provider="claude"]', a => a.scrollTop);
+  await page.$eval('#conversation .answer[data-provider="chatgpt"]', a => { a.scrollTop = a.scrollHeight; });
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => ({
+    heads: [...document.querySelectorAll('#conversation .answer-head')].map(h => { const r = h.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; }),
+    claude: document.querySelector('#conversation .answer[data-provider="claude"]').scrollTop,
+    end: (() => { const a = document.querySelector('#conversation .answer[data-provider="chatgpt"]'); return a.scrollTop + a.clientHeight >= a.scrollHeight - 2; })(),
+    composer: document.getElementById('composer').getBoundingClientRect().bottom <= innerHeight
+  }));
+  check('long: after scrolling a column to its end all column headers stay in the viewport', after.end && after.heads.every(([t, b]) => t >= 0 && b <= 900), JSON.stringify(after.heads));
+  check('long: the other columns keep their scroll position; the composer stays visible', after.claude === claudeTop && after.composer, JSON.stringify(after));
+  await page.screenshot({ path: path.join(OUT, 'answers-long-scrolled-1440x900.png') });
+  const lp = await layoutProblems(page);
+  check('long: no layout problems', lp.length === 0, lp.join('; '));
+  check('long: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
   await ctx.close();
 }
 
