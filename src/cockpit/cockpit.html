@@ -6,9 +6,6 @@
   <title>MultAI</title>
   <link rel="icon" type="image/svg+xml" href="../../assets/icon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/icons/icon32.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;450;500;600&family=JetBrains+Mono&display=swap">
   <link rel="stylesheet" href="../shared/design-tokens.css">
   <link rel="stylesheet" href="cockpit.css">
 </head>
@@ -19,24 +16,29 @@
       <h1>MultAI</h1>
       <span class="brand-subtitle">one prompt, many minds</span>
     </div>
-    <nav class="topnav">
-      <button type="button" class="link" data-action="new-conversation" title="Start a fresh conversation in every active pane">New chat</button>
-      <button type="button" class="link" data-action="new-temporary-chat" title="Start a temporary / incognito chat in every pane that supports it">Temporary</button>
-      <button type="button" class="link" data-action="compare" title="Compare responses (Cmd+Shift+C)">Compare</button>
-      <div class="topnav-layout" title="Layout mode">
-        <span class="topnav-label">Layout</span>
+    <nav class="topnav" aria-label="Cockpit controls">
+      <div class="topnav-actions">
+        <button type="button" class="link" data-action="new-conversation" title="Start a new conversation in every active pane">New chat</button>
+        <button type="button" class="link" data-action="new-temporary-chat" title="Start a temporary (incognito) chat in every pane that supports it">Temporary</button>
+        <button type="button" class="link" data-action="compare" title="Read the latest reply from every pane side by side" data-shortcut="Shift+C">Compare</button>
+      </div>
+      <div class="topnav-group" role="group" aria-label="Layout">
+        <span class="topnav-label" aria-hidden="true">Layout</span>
         <button type="button" class="chip" data-layout="grid">Grid</button>
         <button type="button" class="chip" data-layout="tabs">Tabs</button>
       </div>
-      <div class="topnav-per-row" title="Max panes per row">
-        <span class="topnav-label">Per row</span>
+      <div class="topnav-group topnav-per-row" role="group" aria-label="Panes per row">
+        <span class="topnav-label" aria-hidden="true">Per row</span>
         <button type="button" class="chip" data-per-row="1">1</button>
         <button type="button" class="chip" data-per-row="2">2</button>
         <button type="button" class="chip" data-per-row="3">3</button>
         <button type="button" class="chip" data-per-row="4">4</button>
       </div>
-      <button type="button" class="link icon-only" id="controls-toggle" title="Collapse controls" aria-label="Collapse controls">▲</button>
-      <button type="button" class="link icon-only" id="prompt-toggle" title="Collapse prompt" aria-label="Collapse prompt">▲</button>
+      <div class="topnav-group" role="group" aria-label="Show">
+        <span class="topnav-label" aria-hidden="true">Show</span>
+        <button type="button" class="chip" id="controls-toggle" title="Show or hide the Crew row">Crew</button>
+        <button type="button" class="chip" id="prompt-toggle" title="Show or hide the prompt box">Prompt</button>
+      </div>
       <button type="button" class="link" data-action="open-settings">Settings</button>
     </nav>
   </header>
@@ -51,15 +53,15 @@
   <section class="prompt-area" id="prompt-area">
     <label for="prompt" class="sr-only">Prompt</label>
     <div class="attachments" id="attachments" hidden></div>
-    <textarea id="prompt" placeholder="Ask the crew" rows="3"></textarea>
+    <textarea id="prompt" placeholder="Ask the crew. The prompt goes to every active pane." rows="3"></textarea>
     <div class="prompt-footer">
       <div class="prompt-footer-left">
         <button type="button" class="link" id="attach-btn">Attach</button>
-        <button type="button" class="link" id="library-btn" title="Prompt library (Cmd+/)">Library</button>
-        <span class="hint">drop, paste, or click Attach</span>
+        <button type="button" class="link" id="library-btn" title="Saved prompts" data-shortcut="/" aria-haspopup="dialog">Library</button>
+        <span class="hint hint-attach">or drop / paste files</span>
       </div>
       <div class="prompt-footer-right">
-        <span class="hint">Cmd · Enter to send</span>
+        <span class="hint" id="send-hint">Ctrl+Enter to send</span>
         <button type="button" class="btn-primary" id="send">Send</button>
       </div>
     </div>
@@ -71,9 +73,9 @@
   <aside class="bench" id="bench" aria-label="Bench"></aside>
 
   <!-- Prompt library popup -->
-  <div class="library-popup" id="library-popup" hidden role="dialog" aria-label="Prompt library">
+  <div class="library-popup" id="library-popup" hidden role="dialog" aria-labelledby="library-title">
     <header class="library-header">
-      <h3>Prompts</h3>
+      <h3 id="library-title">Saved prompts</h3>
       <div class="library-actions">
         <button type="button" class="btn-ghost" id="library-save">Save current</button>
         <button type="button" class="link" id="library-close">Close</button>
@@ -83,11 +85,11 @@
   </div>
 
   <!-- Compare drawer -->
-  <div class="drawer" id="compare-drawer" hidden role="dialog" aria-label="Compare responses">
+  <div class="drawer" id="compare-drawer" hidden role="dialog" aria-labelledby="compare-title">
     <header class="drawer-header">
       <div>
-        <h2>Compare responses</h2>
-        <span class="drawer-subtitle">the latest assistant message from each active pane</span>
+        <h2 id="compare-title">Compare responses</h2>
+        <span class="drawer-subtitle">The latest reply from each active pane</span>
       </div>
       <div class="drawer-actions">
         <button type="button" class="link" id="compare-refresh">Refresh</button>
@@ -99,11 +101,12 @@
   </div>
 
   <!-- Judge picker popup -->
-  <div class="judge-picker" id="judge-picker" hidden role="dialog" aria-label="Select models to judge">
+  <div class="judge-picker" id="judge-picker" hidden role="dialog" aria-labelledby="judge-picker-title">
     <header class="judge-picker-header">
-      <h3>Include in judgement</h3>
+      <h3 id="judge-picker-title">Ask to judge</h3>
       <button type="button" class="link" id="judge-picker-close">Cancel</button>
     </header>
+    <p class="judge-picker-note">Replies to include. The judge prompt is typed into the pane but not sent.</p>
     <ul class="judge-picker-list" id="judge-picker-list"></ul>
     <footer class="judge-picker-footer">
       <button type="button" class="link" id="judge-picker-toggle-all">Toggle all</button>
@@ -111,7 +114,7 @@
     </footer>
   </div>
 
-  <div class="banner" id="banner" hidden></div>
+  <div class="banner" id="banner" role="status" aria-live="polite"></div>
 
   <script type="module" src="cockpit.js"></script>
 </body>

@@ -3,12 +3,11 @@ import { MSG, sendToPane } from '../shared/messaging.js';
 import { MAX_ATTACHMENT_BYTES, formatSize, truncateName } from '../shared/attachments.js';
 
 const STATE_KEY = 'multai.state';
-const PLANS_KEY = 'multai.plans';
 const LIBRARY_KEY = 'multai.library';
 
-const state = {
+const DEFAULT_STATE = {
   crew: [...DEFAULT_CREW],
-  paneSettings: {},
+  focusReturn: null,    // crew to restore when leaving single-pane focus
   benchCollapsed: false,
   controlsCollapsed: false,
   promptCollapsed: false,
@@ -18,39 +17,68 @@ const state = {
   activeTab: null       // providerId shown in tabs mode
 };
 
+const state = structuredClone(DEFAULT_STATE);
+
 const DEFAULT_ROW_HEIGHT = 720;
 const MIN_ROW_HEIGHT = 240;
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-const panes = {};                 // { [providerId]: { iframe, ready, state } }
+const panes = {};                 // { [providerId]: { iframe, origin, ready, state, element } }
 let attachments = [];             // File[]
 let library = [];                 // [{ id, name, text }]
-
-const PANE_ORIGINS = new Set(PROVIDERS.map(p => p.origin));
+let lastSentPrompt = '';          // kept for the Compare export after the box is cleared
 
 /* ---------- Storage ---------- */
 
+// Copy a stored state object into `state`, dropping unknown provider ids and
+// malformed fields so a damaged or old record cannot break rendering.
+function adoptState(saved) {
+  const valid = new Set(PROVIDERS.map(p => p.id));
+  Object.assign(state, structuredClone(DEFAULT_STATE), saved || {});
+  if (!Array.isArray(state.crew)) state.crew = [...DEFAULT_CREW];
+  state.crew = [...new Set(state.crew)].filter(id => valid.has(id));
+  if (Array.isArray(state.focusReturn)) {
+    state.focusReturn = state.focusReturn.filter(id => valid.has(id));
+  } else {
+    state.focusReturn = null;
+  }
+  if (!Array.isArray(state.rowHeights)) state.rowHeights = [];
+  state.maxPerRow = clamp(Number(state.maxPerRow) || 3, 1, 4);
+}
+
 async function loadState() {
   const saved = await chrome.storage.local.get(STATE_KEY);
-  if (saved[STATE_KEY]) Object.assign(state, saved[STATE_KEY]);
-  // Prune any provider ids that no longer exist (e.g. after a provider is removed)
-  const valid = new Set(PROVIDERS.map(p => p.id));
-  const before = state.crew.length;
-  state.crew = state.crew.filter(id => valid.has(id));
-  if (state.crew.length !== before) await saveState();
+  const before = JSON.stringify(saved[STATE_KEY]?.crew);
+  adoptState(saved[STATE_KEY]);
+  if (saved[STATE_KEY] && JSON.stringify(state.crew) !== before) await saveState();
   render();
 }
 
-async function saveState() {
-  await chrome.storage.local.set({ [STATE_KEY]: state });
+function saveState() {
+  return chrome.storage.local.set({ [STATE_KEY]: state })
+    .catch(err => console.warn('[multai] could not save state', err));
 }
 
-async function savePlan(providerId, plan) {
-  const saved = await chrome.storage.local.get(PLANS_KEY);
-  const plans = saved[PLANS_KEY] || {};
-  if (plans[providerId] !== plan) {
-    plans[providerId] = plan;
-    await chrome.storage.local.set({ [PLANS_KEY]: plans });
+// The settings page edits the same record; follow its crew changes live.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (STATE_KEY in changes) {
+    const next = changes[STATE_KEY].newValue;
+    if (next && JSON.stringify(next.crew) === JSON.stringify(state.crew)) return;
+    adoptState(next);
+    render();
   }
+  if (LIBRARY_KEY in changes) {
+    library = changes[LIBRARY_KEY].newValue || [];
+    if (!document.getElementById('library-popup').hidden) renderLibrary();
+  }
+});
+
+// Send a message to a pane at the origin its content script reported from.
+function ask(providerId, message, timeoutMs = 10000) {
+  const pane = panes[providerId];
+  const provider = getProvider(providerId);
+  return sendToPane(pane?.iframe, pane?.origin || provider?.origin, message, { timeoutMs });
 }
 
 async function loadLibrary() {
@@ -69,6 +97,7 @@ function render() {
   renderPerRow();
   renderLayoutMode();
   renderGrid();
+  updateFocusButtons();
   renderBench();
   applyControlsCollapsed();
   applyPromptCollapsed();
@@ -79,6 +108,7 @@ function renderLayoutMode() {
   document.body.dataset.layoutMode = mode;
   for (const chip of document.querySelectorAll('.chip[data-layout]')) {
     chip.classList.toggle('is-active', chip.dataset.layout === mode);
+    chip.setAttribute('aria-pressed', String(chip.dataset.layout === mode));
   }
   requestAnimationFrame(updateGridOffset);
 }
@@ -86,6 +116,7 @@ function renderLayoutMode() {
 function updateGridOffset() {
   const grid = document.getElementById('grid');
   if (!grid) return;
+  placeBench();
   if (state.layoutMode !== 'tabs') {
     grid.style.removeProperty('--grid-offset');
     return;
@@ -96,7 +127,18 @@ function updateGridOffset() {
   grid.style.setProperty('--grid-offset', `${Math.max(0, top + bottomPadding)}px`);
 }
 
+// The bench is fixed to the right edge. Keep its top level with the grid so
+// it never covers the prompt box, and keep it in view while scrolling.
+function placeBench() {
+  const grid = document.getElementById('grid');
+  const bench = document.getElementById('bench');
+  if (!grid || !bench) return;
+  const top = Math.max(grid.getBoundingClientRect().top + 12, 16);
+  bench.style.top = `${Math.round(top)}px`;
+}
+
 window.addEventListener('resize', () => requestAnimationFrame(updateGridOffset));
+window.addEventListener('scroll', () => requestAnimationFrame(placeBench), { passive: true });
 
 function renderCrew() {
   const el = document.getElementById('crew');
@@ -104,7 +146,9 @@ function renderCrew() {
   for (const provider of PROVIDERS) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'crew-item' + (state.crew.includes(provider.id) ? ' is-active' : '');
+    const active = state.crew.includes(provider.id);
+    btn.className = 'crew-item' + (active ? ' is-active' : '');
+    btn.setAttribute('aria-pressed', String(active));
     btn.textContent = provider.label;
     btn.addEventListener('click', () => toggleCrew(provider.id));
     el.appendChild(btn);
@@ -115,6 +159,7 @@ function renderPerRow() {
   const value = state.maxPerRow || 3;
   for (const chip of document.querySelectorAll('.chip[data-per-row]')) {
     chip.classList.toggle('is-active', Number(chip.dataset.perRow) === value);
+    chip.setAttribute('aria-pressed', String(Number(chip.dataset.perRow) === value));
   }
 }
 
@@ -124,6 +169,18 @@ function renderPerRow() {
  * so removing and re-adding a provider never resets the conversation.
  * CSS Grid places visible panes; column count comes from state.maxPerRow.
  */
+
+function updateFocusButtons() {
+  for (const [id, pane] of Object.entries(panes)) {
+    const btn = pane.element?.querySelector('[data-pane-action="focus"]');
+    if (!btn) continue;
+    const label = getProvider(id)?.label || id;
+    const focused = isFocused(id);
+    btn.textContent = focused ? 'Show all' : 'Focus';
+    btn.title = focused ? 'Bring back the other panes' : `Show only ${label}`;
+    btn.setAttribute('aria-pressed', String(focused));
+  }
+}
 
 function renderGrid() {
   const grid = document.getElementById('grid');
@@ -392,68 +449,68 @@ function createPane(provider) {
   pane.className = 'pane';
   pane.dataset.provider = provider.id;
 
+  const label = escapeHtml(provider.label);
   pane.innerHTML = `
     <div class="pane-header">
-      <div class="pane-title-row">
-        <span class="pane-title">${escapeHtml(provider.label)}</span>
-        <div class="pane-actions">
-          <span class="pane-status" data-role="status">loading</span>
-          <button type="button" class="pane-action" data-pane-action="judge" title="Ask this model to judge other models' responses">Judge</button>
-          <button type="button" class="pane-action" data-pane-action="quote" title="Quote current selection from this pane">Quote</button>
-          <button type="button" class="pane-action" data-pane-action="open-site" title="Open this chat in a new tab">Open</button>
-          <button type="button" class="pane-action" data-pane-action="reload">Reload</button>
-          <button type="button" class="pane-action" data-pane-action="focus">Focus</button>
-          <button type="button" class="pane-action" data-pane-action="new-chat">New chat</button>
-        </div>
+      <div class="pane-heading">
+        <span class="pane-title" title="Drag onto another pane to swap places">${label}</span>
+        <span class="pane-status" data-role="status" role="status">loading</span>
+      </div>
+      <div class="pane-actions" role="toolbar" aria-label="${label} actions">
+        <button type="button" class="pane-action" data-pane-action="new-chat" title="Start a new conversation in ${label}">New chat</button>
+        <button type="button" class="pane-action" data-pane-action="reload" title="Reload ${label}">Reload</button>
+        <button type="button" class="pane-action" data-pane-action="open-site" title="Open this ${label} chat in a new tab">Open</button>
+        <button type="button" class="pane-action" data-pane-action="focus" title="Show only ${label}">Focus</button>
+        <button type="button" class="pane-action" data-pane-action="quote" title="Quote the text selected in ${label} into the prompt">Quote</button>
+        <button type="button" class="pane-action" data-pane-action="judge" title="Ask ${label} to judge the other panes' latest replies">Judge</button>
       </div>
     </div>
     <div class="pane-body">
       <iframe
         src="${provider.url}"
-        title="${escapeHtml(provider.label)}"
+        title="${label}"
         allow="clipboard-read; clipboard-write"
         referrerpolicy="no-referrer-when-downgrade"></iframe>
       <div class="pane-fallback" data-role="fallback" hidden>
-        <strong>${escapeHtml(provider.label)} hasn't responded yet.</strong>
-        <span>Likely a slow load or site-level iframe refusal. You can open it in a new tab and still use multai's prompt box to broadcast to the other panes.</span>
+        <strong>${label} is not answering.</strong>
+        <span>The page may still be loading, or the site refused to load inside a frame. You can open it in a normal tab; the prompt box keeps working for the other panes.</span>
         <div class="pane-fallback-actions">
           <button type="button" class="btn-ghost" data-pane-action="open-tab">Open in new tab</button>
-          <button type="button" class="pane-action" data-pane-action="retry">Retry</button>
+          <button type="button" class="btn-ghost" data-pane-action="retry">Retry</button>
         </div>
       </div>
     </div>
   `;
 
-  pane.querySelector('[data-pane-action="judge"]').addEventListener('click', () => judgePane(provider.id));
-  pane.querySelector('[data-pane-action="quote"]').addEventListener('click', () => quoteFromPane(provider.id));
-  pane.querySelector('[data-pane-action="open-site"]').addEventListener('click', () => openPaneInTab(provider.id));
-  pane.querySelector('[data-pane-action="reload"]').addEventListener('click', () => reloadPane(provider.id));
-  pane.querySelector('[data-pane-action="focus"]').addEventListener('click', () => focusPane(provider.id));
-  pane.querySelector('[data-pane-action="new-chat"]').addEventListener('click', () => newChatOn(provider.id));
-  pane.querySelector('[data-pane-action="open-tab"]').addEventListener('click', () => {
-    chrome.runtime.sendMessage({ type: 'multai:open-in-tab', url: provider.url });
-  });
-  pane.querySelector('[data-pane-action="retry"]').addEventListener('click', () => reloadPane(provider.id));
+  const on = (action, fn) => pane.querySelector(`[data-pane-action="${action}"]`).addEventListener('click', fn);
+  on('judge', () => judgePane(provider.id));
+  on('quote', () => quoteFromPane(provider.id));
+  on('open-site', () => openPaneInTab(provider.id));
+  on('reload', () => reloadPane(provider.id));
+  on('focus', () => focusPane(provider.id));
+  on('new-chat', () => newChatOn(provider.id));
+  on('open-tab', () => openPaneInTab(provider.id));
+  on('retry', () => reloadPane(provider.id));
 
   const iframe = pane.querySelector('iframe');
   const fallback = pane.querySelector('[data-role="fallback"]');
-  panes[provider.id] = { iframe, fallback, ready: false, state: null, element: pane };
+  panes[provider.id] = { iframe, origin: null, fallback, ready: false, state: null, element: pane };
 
   if (provider.hasContentScript) {
-    // Wake the content script once the iframe has finished loading, and keep
-    // waking every 500ms until it reports ready (the content script replies
-    // with multai:ready on receipt of multai:wake).
-    iframe.addEventListener('load', () => wakePane(provider.id), { once: true });
+    // Every document load in the frame (first load, reload, or a full
+    // navigation inside the site) starts a new content script, so mark the
+    // pane as loading and wake it until it reports multai:ready.
+    iframe.addEventListener('load', () => {
+      const p = panes[provider.id];
+      if (!p) return;
+      p.ready = false;
+      updatePaneHeader(provider.id);
+      startReadyWatchdog(provider.id);
+      wakePane(provider.id);
+    });
     startReadyWatchdog(provider.id);
   } else {
-    iframe.addEventListener('load', () => {
-      const paneEl = document.querySelector(`.pane[data-provider="${provider.id}"]`);
-      const statusEl = paneEl?.querySelector('[data-role="status"]');
-      if (statusEl) {
-        statusEl.textContent = 'manual';
-        statusEl.className = 'pane-status is-ready';
-      }
-    }, { once: true });
+    iframe.addEventListener('load', () => setPaneStatus(provider.id, 'manual', 'is-ready', 'No automation for this site'), { once: true });
   }
 
   return pane;
@@ -464,24 +521,26 @@ function wakePane(providerId) {
   const provider = getProvider(providerId);
   if (!pane || !pane.iframe || !provider) return;
 
-  const targetOrigins = [provider.origin, ...(provider.altOrigins || [])];
+  // The wake message carries no data, so it goes to any origin: a site may
+  // redirect to a sibling host (meta.ai vs www.meta.ai). The reply's origin
+  // is checked in the message router and then used for every later message.
   const send = () => {
     const cw = pane.iframe.contentWindow;
     if (!cw) return;
-    for (const origin of targetOrigins) {
-      try { cw.postMessage({ type: 'multai:wake' }, origin); } catch (_) {}
-    }
+    try { cw.postMessage({ type: MSG.WAKE }, '*'); } catch (_) {}
   };
 
+  if (pane.wakeTimer) clearInterval(pane.wakeTimer);
   send();
-  const interval = setInterval(() => {
-    if (!panes[providerId] || panes[providerId].ready) {
-      clearInterval(interval);
+  const started = Date.now();
+  pane.wakeTimer = setInterval(() => {
+    if (!panes[providerId] || panes[providerId].ready || Date.now() - started > 25000) {
+      clearInterval(pane.wakeTimer);
+      pane.wakeTimer = null;
       return;
     }
     send();
   }, 500);
-  setTimeout(() => clearInterval(interval), 25000);
 }
 
 function startReadyWatchdog(providerId) {
@@ -492,36 +551,36 @@ function startReadyWatchdog(providerId) {
     if (!pane.ready && pane.fallback) {
       pane.fallback.hidden = false;
       pane.iframe.style.opacity = '0.15';
-      const paneEl = document.querySelector(`.pane[data-provider="${providerId}"]`);
-      const statusEl = paneEl?.querySelector('[data-role="status"]');
-      if (statusEl) {
-        statusEl.textContent = 'silent';
-        statusEl.className = 'pane-status';
-      }
+      setPaneStatus(providerId, 'no response', 'is-error',
+        'The page did not answer within 20 seconds. It may refuse to load in a frame, or it is still loading.');
     }
   }, 20000);
 }
 
+function setPaneStatus(providerId, text, cls, title) {
+  const statusEl = panes[providerId]?.element?.querySelector('[data-role="status"]');
+  if (!statusEl) return;
+  statusEl.textContent = text;
+  statusEl.className = 'pane-status' + (cls ? ' ' + cls : '');
+  statusEl.title = title || '';
+}
+
 function updatePaneHeader(providerId) {
   const pane = panes[providerId];
-  const paneEl = document.querySelector(`.pane[data-provider="${providerId}"]`);
-  if (!pane || !paneEl) return;
-
-  const statusEl = paneEl.querySelector('[data-role="status"]');
+  if (!pane) return;
   const paneState = pane.state;
 
   if (!pane.ready) {
-    statusEl.textContent = 'loading';
-    statusEl.className = 'pane-status';
+    setPaneStatus(providerId, 'loading', '', 'Waiting for the page to load');
   } else if (paneState?.generating) {
-    statusEl.textContent = 'generating';
-    statusEl.className = 'pane-status is-generating';
+    setPaneStatus(providerId, 'generating', 'is-generating', 'The model is writing a reply');
   } else if (paneState?.ready) {
-    statusEl.textContent = 'ready';
-    statusEl.className = 'pane-status is-ready';
+    setPaneStatus(providerId, 'ready', 'is-ready', 'Ready for a prompt');
+  } else if (paneState) {
+    setPaneStatus(providerId, 'sign in?', 'is-warning',
+      'No chat input found on the page. Sign in inside this pane, or close a dialog that covers the input.');
   } else {
-    statusEl.textContent = 'signed out?';
-    statusEl.className = 'pane-status';
+    setPaneStatus(providerId, 'connected', 'is-ready', 'The page answered; checking for the chat input');
   }
 }
 
@@ -576,6 +635,7 @@ function renderBench() {
 /* ---------- Actions ---------- */
 
 function toggleCrew(id) {
+  state.focusReturn = null;
   state.crew = state.crew.includes(id)
     ? state.crew.filter(x => x !== id)
     : [...state.crew, id];
@@ -595,11 +655,9 @@ function applyControlsCollapsed() {
   const btn = document.getElementById('controls-toggle');
   requestAnimationFrame(updateGridOffset);
   if (btn) {
-    const collapsed = !!state.controlsCollapsed;
-    btn.textContent = collapsed ? '▼' : '▲';
-    const label = collapsed ? 'Expand controls' : 'Collapse controls';
-    btn.title = label;
-    btn.setAttribute('aria-label', label);
+    const shown = !state.controlsCollapsed;
+    btn.classList.toggle('is-active', shown);
+    btn.setAttribute('aria-pressed', String(shown));
   }
 }
 
@@ -615,11 +673,9 @@ function applyPromptCollapsed() {
   const btn = document.getElementById('prompt-toggle');
   requestAnimationFrame(updateGridOffset);
   if (btn) {
-    const collapsed = !!state.promptCollapsed;
-    btn.textContent = collapsed ? '▼' : '▲';
-    const label = collapsed ? 'Expand prompt' : 'Collapse prompt';
-    btn.title = label;
-    btn.setAttribute('aria-label', label);
+    const shown = !state.promptCollapsed;
+    btn.classList.toggle('is-active', shown);
+    btn.setAttribute('aria-pressed', String(shown));
   }
 }
 
@@ -649,7 +705,7 @@ async function getPaneCurrentUrl(providerId) {
     return pane?.iframe?.src || '';
   }
   try {
-    const res = await sendToPane(pane.iframe, provider.origin, { type: MSG.GET_URL }, { timeoutMs: 2000 });
+    const res = await ask(providerId, { type: MSG.GET_URL }, 2000);
     return res.url || pane.iframe.src || '';
   } catch (_) {
     return pane.iframe.src || '';
@@ -717,17 +773,29 @@ function reloadPane(providerId, newUrl) {
   if (p.fallback) p.fallback.hidden = true;
   if (p.iframe) p.iframe.style.opacity = '';
   updatePaneHeader(providerId);
-  p.iframe.addEventListener('load', () => wakePane(providerId), { once: true });
-  if (newUrl) p.iframe.src = newUrl;
-  else p.iframe.src = p.iframe.src;
+  p.iframe.src = newUrl || p.iframe.src;
   const provider = getProvider(providerId);
   if (provider?.hasContentScript) startReadyWatchdog(providerId);
 }
 
+// Focus shows a single pane; pressing Focus on that pane again brings back
+// the crew that was active before.
 function focusPane(providerId) {
-  state.crew = [providerId];
+  if (isFocused(providerId)) {
+    const back = state.focusReturn.filter(id => getProvider(id));
+    state.crew = back.includes(providerId) ? back : [providerId, ...back];
+    state.focusReturn = null;
+  } else {
+    if (state.crew.length > 1) state.focusReturn = state.crew.slice();
+    state.crew = [providerId];
+  }
   saveState();
   render();
+}
+
+function isFocused(providerId) {
+  return state.crew.length === 1 && state.crew[0] === providerId
+    && Array.isArray(state.focusReturn) && state.focusReturn.length > 1;
 }
 
 async function openPaneInTab(providerId) {
@@ -737,24 +805,26 @@ async function openPaneInTab(providerId) {
   let url = provider.url;
   if (pane?.ready && pane.iframe?.contentWindow) {
     try {
-      const res = await sendToPane(pane.iframe, provider.origin, { type: MSG.GET_URL }, { timeoutMs: 2000 });
+      const res = await ask(providerId, { type: MSG.GET_URL }, 2000);
       if (res.url) url = res.url;
     } catch (_) { /* fall back to provider.url */ }
   }
-  chrome.runtime.sendMessage({ type: 'multai:open-in-tab', url });
+  chrome.runtime.sendMessage({ type: 'multai:open-in-tab', url })
+    .then(res => { if (res && res.ok === false) showBanner(`Could not open a tab: ${res.error}`); })
+    .catch(err => showBanner(`Could not open a tab: ${err?.message || err}`));
 }
 
 async function newChatOn(providerId) {
   const pane = panes[providerId];
   const provider = getProvider(providerId);
   if (!pane?.ready) {
-    if (pane) pane.iframe.src = provider.url;
+    if (pane) reloadPane(providerId, provider.url);
     return;
   }
   try {
-    await sendToPane(pane.iframe, provider.origin, { type: MSG.NEW_CHAT });
+    await ask(providerId, { type: MSG.NEW_CHAT });
   } catch (_) {
-    pane.iframe.src = provider.url;
+    reloadPane(providerId, provider.url);
   }
 }
 
@@ -804,28 +874,55 @@ function escapeHtml(str) {
 
 /* ---------- Broadcast ---------- */
 
+/* ---------- Overlays ---------- *
+ * The library popup, judge picker and Compare drawer: one is open at a time,
+ * Escape closes it, a click outside closes the two small popups, and focus
+ * goes back to the control that opened it.
+ */
+
+const OVERLAYS = ['judge-picker', 'library-popup', 'compare-drawer'];
+const overlayReturnFocus = new Map();
+
+function openOverlay(id) {
+  for (const other of OVERLAYS) if (other !== id) closeOverlay(other, false);
+  const el = document.getElementById(id);
+  if (el.hidden) overlayReturnFocus.set(id, document.activeElement);
+  el.hidden = false;
+  el.querySelector('input, button:not([disabled])')?.focus();
+}
+
+function closeOverlay(id, restoreFocus = true) {
+  const el = document.getElementById(id);
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  if (id === 'judge-picker') pendingJudgeProviderId = null;
+  const back = overlayReturnFocus.get(id);
+  overlayReturnFocus.delete(id);
+  if (restoreFocus && back && document.contains(back)) back.focus();
+}
+
+function openOverlayId() {
+  return OVERLAYS.find(id => !document.getElementById(id).hidden) || null;
+}
+
+document.addEventListener('mousedown', (e) => {
+  const popups = [['library-popup', '#library-btn'], ['judge-picker', '[data-pane-action="judge"]']];
+  for (const [id, trigger] of popups) {
+    const el = document.getElementById(id);
+    if (el.hidden || el.contains(e.target) || e.target.closest?.(trigger)) continue;
+    closeOverlay(id, false);
+  }
+});
+
 /* ---------- Prompt library ---------- */
 
 function openLibrary() {
   renderLibrary();
-  const popup = document.getElementById('library-popup');
-  popup.hidden = false;
-  setTimeout(() => document.addEventListener('click', closeLibraryOnOutside, { once: true }), 0);
+  openOverlay('library-popup');
 }
 
-function closeLibrary() {
-  document.getElementById('library-popup').hidden = true;
-}
-
-function closeLibraryOnOutside(e) {
-  const popup = document.getElementById('library-popup');
-  const trigger = document.getElementById('library-btn');
-  if (popup.hidden) return;
-  if (popup.contains(e.target) || (trigger && trigger.contains(e.target))) {
-    setTimeout(() => document.addEventListener('click', closeLibraryOnOutside, { once: true }), 0);
-    return;
-  }
-  closeLibrary();
+function closeLibrary(restoreFocus = true) {
+  closeOverlay('library-popup', restoreFocus);
 }
 
 function renderLibrary() {
@@ -868,8 +965,8 @@ function renderLibrary() {
 function insertFromLibrary(entry) {
   const el = document.getElementById('prompt');
   el.value = entry.text;
+  closeLibrary(false);
   el.focus();
-  closeLibrary();
 }
 
 async function saveCurrentPromptToLibrary() {
@@ -887,13 +984,12 @@ async function saveCurrentPromptToLibrary() {
 /* ---------- Compare drawer ---------- */
 
 async function openCompare() {
-  const drawer = document.getElementById('compare-drawer');
-  drawer.hidden = false;
+  openOverlay('compare-drawer');
   await refreshCompare();
 }
 
 function closeCompare() {
-  document.getElementById('compare-drawer').hidden = true;
+  closeOverlay('compare-drawer');
 }
 
 async function refreshCompare() {
@@ -910,7 +1006,7 @@ async function refreshCompare() {
     ready.map(async id => {
       const provider = getProvider(id);
       const pane = panes[id];
-      const res = await sendToPane(pane.iframe, provider.origin, { type: MSG.READ_LAST }, { timeoutMs: 6000 });
+      const res = await ask(id, { type: MSG.READ_LAST }, 6000);
       return { id, text: res.text || '', html: res.html || '' };
     })
   );
@@ -927,14 +1023,15 @@ async function refreshCompare() {
     col.innerHTML = `
       <div class="compare-col-header">
         <span class="compare-col-name">${escapeHtml(label)}</span>
-        <button type="button" class="link" data-compare-action="copy">Copy</button>
+        <button type="button" class="link" data-compare-action="copy" ${error || !text ? 'disabled' : ''}>Copy</button>
       </div>
       ${error
-        ? `<div class="compare-col-error">Could not read: ${escapeHtml(error)}</div>`
+        ? `<div class="compare-col-error">Could not read the reply: ${escapeHtml(friendlyError(r.reason))}</div>`
         : `<div class="compare-col-text"></div>`}
     `;
     if (!error) {
-      col.querySelector('.compare-col-text').textContent = text || '(empty)';
+      col.querySelector('.compare-col-text').textContent = text || 'No reply found on the page.';
+      if (!text) col.querySelector('.compare-col-text').classList.add('is-empty');
     }
     col.querySelector('[data-compare-action="copy"]').addEventListener('click', async () => {
       try {
@@ -951,7 +1048,7 @@ async function refreshCompare() {
 function exportCompareMarkdown() {
   const cols = document.querySelectorAll('#compare-body .compare-column');
   if (cols.length === 0) { showBanner('Nothing to export yet.'); return; }
-  const promptText = document.getElementById('prompt').value.trim();
+  const promptText = document.getElementById('prompt').value.trim() || lastSentPrompt;
   const now = new Date();
   let md = `# MultAI comparison — ${now.toLocaleString()}\n\n`;
   if (promptText) md += `## Prompt\n\n${promptText}\n\n`;
@@ -981,7 +1078,7 @@ async function quoteFromPane(providerId) {
   if (!provider) return;
   if (!pane?.ready) { showBanner(`${provider.label} isn't ready yet.`); return; }
   try {
-    const res = await sendToPane(pane.iframe, provider.origin, { type: MSG.READ_SELECTION }, { timeoutMs: 3000 });
+    const res = await ask(providerId, { type: MSG.READ_SELECTION }, 3000);
     const text = (res.text || '').trim();
     if (!text) { showBanner(`Nothing selected in ${provider.label}.`); return; }
     const label = provider.label;
@@ -1002,7 +1099,10 @@ let isJudging = false;
 let pendingJudgeProviderId = null;
 
 function judgePane(providerId) {
-  if (isJudging || isBroadcasting) return;
+  if (isJudging || isBroadcasting) {
+    showBanner('Wait until the current send or judgement has finished.');
+    return;
+  }
   const provider = getProvider(providerId);
   const targetPane = panes[providerId];
   if (!provider || !targetPane?.ready) {
@@ -1027,11 +1127,12 @@ function judgePane(providerId) {
       </label>
     </li>`;
   }).join('');
-  document.getElementById('judge-picker').hidden = false;
+  document.getElementById('judge-picker-title').textContent = `Ask ${provider.label} to judge`;
+  openOverlay('judge-picker');
 }
 
-function closeJudgePicker() {
-  document.getElementById('judge-picker').hidden = true;
+function closeJudgePicker(restoreFocus = true) {
+  closeOverlay('judge-picker', restoreFocus);
   pendingJudgeProviderId = null;
 }
 
@@ -1056,7 +1157,10 @@ async function confirmJudge() {
 
   const provider = getProvider(providerId);
   const targetPane = panes[providerId];
-  if (!provider || !targetPane?.ready) return;
+  if (!provider || !targetPane?.ready) {
+    showBanner(`${provider?.label || 'The judge pane'} is no longer ready.`);
+    return;
+  }
 
   isJudging = true;
   const judgeBtn = document.querySelector(`.pane[data-provider="${providerId}"] [data-pane-action="judge"]`);
@@ -1066,7 +1170,7 @@ async function confirmJudge() {
     selected.map(async id => {
       const p = getProvider(id);
       const pane = panes[id];
-      const res = await sendToPane(pane.iframe, p.origin, { type: MSG.READ_LAST }, { timeoutMs: 6000 });
+      const res = await ask(id, { type: MSG.READ_LAST }, 6000);
       return { id, label: p.label, text: (res.text || '').trim() };
     })
   );
@@ -1091,10 +1195,10 @@ async function confirmJudge() {
 
   try {
     targetPane.iframe.focus();
-    await sendToPane(targetPane.iframe, provider.origin, {
+    await ask(providerId, {
       type: MSG.BROADCAST,
       payload: { prompt, files: [], skipSubmit: true }
-    }, { timeoutMs: 120000 });
+    }, 45000);
     showBanner(`${provider.label} has the judge prompt loaded — review and send when ready.`);
   } catch (err) {
     showBanner(`Judge failed for ${provider.label}: ${err.message || err}`);
@@ -1118,9 +1222,13 @@ async function broadcast() {
   const prompt = promptEl.value.trim();
   if (!prompt && attachments.length === 0) return;
 
+  // A pane whose last probe found no chat input (usually signed out) would
+  // only time out, so it is skipped and named in the banner.
   const active = state.crew.filter(id => getProvider(id));
-  const ready = active.filter(id => panes[id]?.ready);
+  const signedOut = id => panes[id]?.state && panes[id].state.ready === false;
+  const ready = active.filter(id => panes[id]?.ready && !signedOut(id));
   const pending = active.filter(id => !panes[id]?.ready);
+  const skipped = active.filter(id => panes[id]?.ready && signedOut(id));
 
   isBroadcasting = true;
   sendBtn.classList.add('is-sending');
@@ -1133,60 +1241,83 @@ async function broadcast() {
     sendBtn.textContent = 'Send';
   };
 
+  const names = ids => ids.map(id => getProvider(id).label).join(', ');
+  const notes = [];
+  if (pending.length) notes.push(`${names(pending)} not loaded yet`);
+  if (skipped.length) notes.push(`${names(skipped)} not signed in`);
+
   if (ready.length === 0) {
-    showBanner('No panes are ready yet. Wait for each site to finish loading (and sign in where needed).');
+    showBanner(`No pane can take the prompt: ${notes.join('; ') || 'no active panes'}.`, 6000);
     restore();
     return;
   }
-  if (pending.length) {
-    showBanner(`Broadcasting to ${ready.length}; ${pending.map(id => getProvider(id).label).join(', ')} not ready yet.`, 3200);
-  }
+  if (notes.length) showBanner(`Sending to ${ready.length}; skipped: ${notes.join('; ')}.`, 4500);
 
-  // Snapshot the current attachments so the user can keep editing the next prompt
+  // Snapshot the prompt and attachments: the user may start typing the next
+  // prompt while the panes are still working on this one.
+  const rawPrompt = promptEl.value;
   const files = attachments.slice();
+  // Attaching files makes some sites wait for an upload before Send enables.
+  const timeoutMs = files.length ? 120000 : 45000;
 
   const results = await Promise.allSettled(
-    ready.map(async id => {
-      const provider = getProvider(id);
-      const pane = panes[id];
-      await sendToPane(pane.iframe, provider.origin, {
-        type: MSG.BROADCAST,
-        payload: { prompt, files }
-      }, { timeoutMs: 120000 });
-      return id;
-    })
+    ready.map(id => ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs))
   );
 
   const failures = results
     .map((r, i) => ({ r, id: ready[i] }))
     .filter(x => x.r.status === 'rejected')
-    .map(x => `${getProvider(x.id).label}: ${x.r.reason?.message || x.r.reason}`);
+    .map(x => `${getProvider(x.id).label}: ${friendlyError(x.r.reason)}`);
 
   if (failures.length) {
-    showBanner('Some panes failed — ' + failures.join(' · '), 6000);
+    showBanner(`Not sent to ${failures.join(' · ')}. Your prompt is still in the box.`, 8000);
   } else {
-    promptEl.value = '';
-    attachments = [];
+    lastSentPrompt = prompt;
+    if (promptEl.value === rawPrompt) promptEl.value = '';
+    attachments = attachments.filter(f => !files.includes(f));
     renderAttachments();
   }
 
-  for (const id of ready) probePane(id);
+  for (const id of ready) {
+    probePane(id);
+    // Some sites show their stop button a moment after the click.
+    setTimeout(() => probePane(id), 1500);
+  }
   restore();
+}
+
+function friendlyError(err) {
+  const msg = String(err?.message || err || 'unknown error');
+  if (msg.startsWith('timeout')) return 'no answer from the page (still loading, or signed out?)';
+  if (msg === 'prompt input not found') return 'could not find the chat input (signed out?)';
+  if (msg === 'pane not loaded') return 'the pane is not loaded';
+  return msg;
 }
 
 async function probePane(providerId) {
   const pane = panes[providerId];
-  if (!pane?.ready) return;
-  const provider = getProvider(providerId);
+  if (!pane?.ready || pane.probing) return;
+  pane.probing = true;
   try {
-    const res = await sendToPane(pane.iframe, provider.origin, { type: MSG.PROBE }, { timeoutMs: 5000 });
-    pane.state = res.state;
+    const res = await ask(providerId, { type: MSG.PROBE }, 5000);
+    pane.state = res.state || null;
     updatePaneHeader(providerId);
-    if (res.state?.plan && res.state.plan !== 'Unknown') savePlan(providerId, res.state.plan);
   } catch (err) {
-    console.warn('[multai] probe failed for', providerId, err);
+    console.warn('[multai] probe failed for', providerId, err?.message || err);
+  } finally {
+    pane.probing = false;
   }
 }
+
+// Keep pane status current: re-probe panes that are generating or that had
+// no chat input (signed out), so the header changes when that resolves.
+setInterval(() => {
+  if (document.hidden) return;
+  for (const id of state.crew) {
+    const pane = panes[id];
+    if (pane?.ready && (!pane.state || pane.state.generating || !pane.state.ready)) probePane(id);
+  }
+}, 4000);
 
 /* ---------- Message routing ---------- */
 
@@ -1208,13 +1339,13 @@ window.addEventListener('message', (e) => {
   if (!data || typeof data !== 'object') return;
   if (typeof data.type !== 'string' || !data.type.startsWith('multai:')) return;
 
-  let providerId = data.provider;
-  if (!providerId) {
-    for (const [id, pane] of Object.entries(panes)) {
-      if (e.source === pane.iframe?.contentWindow) { providerId = id; break; }
-    }
+  // Identify the pane by the window that sent the message, never by a
+  // provider name inside the message.
+  let providerId = null;
+  for (const [id, pane] of Object.entries(panes)) {
+    if (e.source && e.source === pane.iframe?.contentWindow) { providerId = id; break; }
   }
-  if (!providerId || !panes[providerId]) return;
+  if (!providerId) return;
 
   const provider = getProvider(providerId);
   if (!provider) return;
@@ -1223,16 +1354,16 @@ window.addEventListener('message', (e) => {
     return;
   }
 
-  console.debug('[multai] pane message', providerId, data.type);
-  onPaneMessage(providerId, data);
+  onPaneMessage(providerId, data, e.origin);
 });
 
-function onPaneMessage(providerId, data) {
+function onPaneMessage(providerId, data, origin) {
   if (!data || typeof data !== 'object') return;
   if (data.type === MSG.READY) {
     const pane = panes[providerId];
     if (!pane) return;
     pane.ready = true;
+    pane.origin = origin;
     if (pane.watchdog) { clearTimeout(pane.watchdog); pane.watchdog = null; }
     if (pane.fallback) pane.fallback.hidden = true;
     if (pane.iframe) pane.iframe.style.opacity = '';
@@ -1246,12 +1377,21 @@ function onPaneMessage(providerId, data) {
 document.getElementById('send').addEventListener('click', broadcast);
 
 const promptEl = document.getElementById('prompt');
+// Cmd/Ctrl+Enter sends; Enter and Shift+Enter add a line. Never send while
+// an input method (IME) is composing text, e.g. Chinese or Japanese input.
 promptEl.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault();
     broadcast();
   }
 });
+
+const MOD = IS_MAC ? 'Cmd' : 'Ctrl';
+document.getElementById('send-hint').textContent = `${MOD}+Enter to send`;
+for (const el of document.querySelectorAll('[data-shortcut]')) {
+  el.title = `${el.title} (${MOD}+${el.dataset.shortcut})`;
+}
 
 promptEl.addEventListener('paste', (e) => {
   const items = e.clipboardData?.items;
@@ -1270,6 +1410,9 @@ promptEl.addEventListener('paste', (e) => {
 });
 
 const promptArea = document.getElementById('prompt-area');
+// The prompt box can grow (attachments, manual resize); re-measure the space
+// above the grid when it does.
+new ResizeObserver(() => requestAnimationFrame(updateGridOffset)).observe(promptArea);
 promptArea.addEventListener('dragenter', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
@@ -1332,30 +1475,33 @@ document.getElementById('compare-close').addEventListener('click', closeCompare)
 /* ---------- Keyboard shortcuts ---------- */
 
 document.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
   const cmd = e.metaKey || e.ctrlKey;
-  const target = e.target;
-  const inInput = target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
 
-  // Escape: close any open overlay
+  // Escape closes the open overlay.
   if (e.key === 'Escape') {
-    if (!document.getElementById('compare-drawer').hidden) { closeCompare(); return; }
-    if (!document.getElementById('library-popup').hidden) { closeLibrary(); return; }
+    const open = openOverlayId();
+    if (open) { e.preventDefault(); closeOverlay(open); }
     return;
   }
 
   if (!cmd) {
-    // Alt+1..9: focus nth pane (no cmd required; less likely to conflict)
-    if (e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
-      const idx = parseInt(e.key, 10) - 1;
-      const id = state.crew[idx];
-      if (id) { e.preventDefault(); focusPane(id); }
+    // Alt+1..9 shows the nth pane. Use e.code: on macOS, Option+1 types "¡".
+    const digit = /^Digit([1-9])$/.exec(e.code || '');
+    if (e.altKey && !e.shiftKey && digit) {
+      const id = state.crew[Number(digit[1]) - 1];
+      if (!id) return;
+      e.preventDefault();
+      if (state.layoutMode === 'tabs') setActiveTab(id);
+      else focusPane(id);
     }
     return;
   }
 
   // Cmd+K: focus prompt
-  if ((e.key === 'k' || e.key === 'K') && !e.altKey && !e.shiftKey) {
+  if (e.key.toLowerCase() === 'k' && !e.altKey && !e.shiftKey) {
     e.preventDefault();
+    if (state.promptCollapsed) togglePrompt();
     document.getElementById('prompt').focus();
     return;
   }
@@ -1366,12 +1512,11 @@ document.addEventListener('keydown', (e) => {
     if (popup.hidden) openLibrary(); else closeLibrary();
     return;
   }
-  // Cmd+Shift+C: open compare
-  if (e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+  // Cmd+Shift+C: toggle Compare
+  if (e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault();
     const drawer = document.getElementById('compare-drawer');
     if (drawer.hidden) openCompare(); else closeCompare();
-    return;
   }
 });
 
@@ -1379,9 +1524,14 @@ let bannerTimer = null;
 function showBanner(text, ms = 4500) {
   const el = document.getElementById('banner');
   el.textContent = text;
-  el.hidden = false;
+  el.classList.add('is-visible');
   if (bannerTimer) clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => { el.hidden = true; }, ms);
+  bannerTimer = setTimeout(() => { el.classList.remove('is-visible'); }, ms);
 }
 
-loadLibrary().then(loadState);
+loadLibrary()
+  .then(loadState)
+  .catch(err => {
+    console.error('[multai] could not load settings', err);
+    render();
+  });

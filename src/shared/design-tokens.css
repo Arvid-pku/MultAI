@@ -12,9 +12,10 @@
   --accent-soft: rgba(201, 100, 66, 0.10);
   --accent-softer: rgba(201, 100, 66, 0.04);
 
-  --font-display: 'Fraunces', 'Charter', 'Georgia', serif;
-  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  /* System fonts only: extension pages make no network requests. */
+  --font-display: 'Charter', 'Iowan Old Style', 'Palatino Linotype', 'Georgia', serif;
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -35,6 +36,8 @@
   --duration-slow: 320ms;
 
   --text-button-on-accent: #FAF9F5;
+  --danger: #B4432A;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -51,6 +54,7 @@
     --accent-hover: #C96442;
     --accent-soft: rgba(217, 122, 92, 0.15);
     --accent-softer: rgba(217, 122, 92, 0.06);
+    --danger: #E8896B;
   }
 }
 
@@ -89,4 +93,51 @@ a {
 
 ::selection {
   background: var(--accent-soft);
+}
+
+/* Shared controls used by both the cockpit and the settings page. */
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.btn-ghost {
+  background: none;
+  border: 1px solid var(--divider-strong);
+  border-radius: var(--radius);
+  padding: 6px 14px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--duration) var(--ease), border-color var(--duration) var(--ease);
+}
+
+.btn-ghost:hover:not(:disabled) { background: var(--surface); border-color: var(--text-muted); }
+.btn-ghost:focus-visible { border-radius: var(--radius); }
+
+.btn-danger { color: var(--danger); border-color: var(--divider-strong); }
+.btn-danger:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--danger); }
+
+kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--divider-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
