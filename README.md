@@ -4,13 +4,15 @@
 
 <h1 align="center">MultAI</h1>
 
-<p align="center"><em>One prompt, many minds.</em></p>
+<p align="center"><em>Ask once, read every answer.</em></p>
 
-MultAI is a Chrome extension that lets you talk to seven AI chat sites at once (ChatGPT, Claude, Gemini, Grok, Meta AI, DeepSeek, and Qwen) from a single cockpit page.
+MultAI is a Chrome extension that sends one prompt to several AI chat sites at once (ChatGPT, Claude, Gemini, Grok, Meta AI, DeepSeek and Qwen) and shows their answers side by side, written live into one page as the models produce them.
 
 [中文版 README](./README_zh.md)
 
-![MultAI cockpit](figures/mainpage.png)
+![The Answers view: one question and four answers, typeset by MultAI](figures/answers.png)
+
+*Sample content from the test harness in `tests/` (stub sites, not the real providers).*
 
 ## Install (unpacked)
 
@@ -20,86 +22,109 @@ MultAI is a Chrome extension that lets you talk to seven AI chat sites at once (
 4. Click **Load unpacked** and select the project folder (the one that contains `manifest.json`).
 5. Click the MultAI action in the toolbar to open the cockpit. The cockpit also opens once by itself right after the first install.
 
-The first time you open the cockpit, each pane will need you to sign in to that provider in its own iframe. After that, your browser session is reused on every load.
+The first time, the cockpit opens on the **Sites** view: sign in to each site in its tile. Your browser session is reused after that.
 
-## What it does
+## How it works
 
-- One prompt box broadcasts to every active pane at the same time.
-- Each pane is the real provider website in an iframe: same account, same models, same conversations you already have. MultAI does not proxy anything through a server.
-- Side-by-side layout makes it trivial to spot which model hallucinated, which was fastest, which handled the nuance you cared about.
+The cockpit has two views over the same provider pages.
+
+- **Answers** (the default once you are signed in). Each question is a *round*: your prompt, then one column per model. MultAI reads each answer from the site while the model writes and typesets it itself (paragraphs, lists, tables, code blocks). Each answer shows its state (waiting, writing, finished, failed, needs sign-in) and, when finished, how long it took and how many words it has. Follow-up questions add rounds below, so the page reads as one conversation with parallel answers.
+- **Sites**. The real provider websites, tiled or as tabs, for signing in, choosing a model inside a site, checking an upload or continuing in one site by hand.
+
+The text box is at the bottom of both views. The chips under it choose the models to ask, and each chip shows whether that site is ready (filled dot), still loading, needs you to sign in, or is not answering.
 
 ## Features
 
-- **Broadcast prompt**: type once and send to every active pane with Cmd/Ctrl + Enter. Enter and Shift + Enter add a new line, and nothing is sent while an input method (IME) is still composing.
-- **Attachments**: drag, paste, or click Attach (32 MB per file). Files are forwarded to every pane that accepts uploads.
-- **New chat, everywhere**: one button starts a fresh conversation in every active pane.
-- **Temporary chat**: a separate button starts temporary (incognito) chats in the providers that support them (ChatGPT, Claude, Gemini, Grok, Qwen) and tells you which panes it skipped.
-- **Compare**: a drawer that collects the latest reply from every pane so you can read them side by side, copy one, or export them all, with your prompt, as Markdown.
+- **Live answers**: four answers fit side by side at 1440 px; with more models, no column is narrower than 320 px and a strip above the answers says which are shown, with Previous and Next. At 800 px two columns fit.
+- **Per answer**: Copy (as Markdown when the site offers its own copy button), Quote into the next prompt (the selected part, or the whole answer), Read alone (one answer at reading width, with previous and next model), and Open site (switches to that site in the Sites view).
+- **Per round**: Copy as Markdown, Export as a `.md` file, and **Ask one model to judge**: an editor opens inside the round with a judging prompt composed from the answers you tick; choose the judge, edit the prompt, send. The verdict appears in the same round as "Verdict by …", read live like any answer.
 
-![Compare drawer](figures/compare.png)
+![Judging inside the round](figures/judge.png)
 
-- **Judge**: the Judge button on a pane collects the latest replies from the other panes (you choose which) and types a prompt into that pane asking its model to judge them. The prompt is not sent, so you can edit it first.
-- **Quote**: select text in one pane and click Quote to copy it into the prompt box as a quotation.
-- **Status per pane**: each pane header shows whether the site is loading, ready, generating, waiting for you to sign in, or not answering. A pane that does not answer within 20 seconds offers Retry and Open in new tab.
-- **Tiled or tabbed layout**: Grid shows 1 to 4 panes per row; drag a pane title onto another pane to swap them, and drag the bar between rows to change the row height. Tabs shows one pane at a time. Adding or removing a pane does **not** reset its conversation: iframes stay mounted.
-- **Focus**: Focus on a pane shows only that pane; the same button (now "Show all") brings the others back.
-- **Bench**: providers you are not using sit in a small panel on the right. Click one to bring it back.
-- **Prompt library**: save and reuse frequent prompts locally.
-- **Show / hide**: hide the Crew row or the prompt box when you want more room for panes.
+*Sample content from the test harness in `tests/` (stub sites, not the real providers).*
+
+- **Past questions**: finished rounds are kept on this computer and listed under Past questions, searchable by any word in the prompt or the answers. A past round opens in the same layout, offline, and can be exported or deleted. Questions asked in a temporary chat are never kept.
+
+![Past questions](figures/history.png)
+
+*Sample content from the test harness in `tests/` (stub sites, not the real providers).*
+
+- **New chat** and **Temporary chat** start a fresh conversation on every selected site; the temporary one uses each site's temporary or incognito mode where it exists (ChatGPT, Claude, Gemini, Grok, Qwen) and says which sites have none.
+- **Attachments**: drag, paste or click Attach (32 MB per file). Files go to every selected site that accepts uploads.
+- **Saved prompts**: save and reuse frequent prompts locally.
+- **Sites view**: Tiles (1 to 4 per row) or Tabs; per site New chat, Reload, Open in tab, Focus (show this site alone) and Quote (the text selected in that site). A site that does not answer within 20 seconds offers Retry and Open in new tab. Turning a model off and on again does not reload its site.
+
+![The Sites view](figures/sites.png)
+
+*Sample content from the test harness in `tests/` (stub sites, not the real providers).*
+
+## When a site cannot be read
+
+Provider sites change their pages often, so reading is built to fail safely. Sending, New chat and Temporary chat use the same path as before and do not depend on reading. If MultAI cannot find an answer on a page, cannot tell whether the model is still writing, or nothing appears within 30 seconds, that answer's column says so in plain words and offers **Open the site**; the other columns are unaffected. Reading stops after 5 minutes in any case. The selectors at the top of `src/providers/<provider>/content.js` are the place to look when a site changes.
+
+How an answer is read: while the model writes, MultAI polls the page about once a second for the plain text of the last reply (it never clicks anything then), and tells a new reply from the previous one by the number of reply elements and their text. When the site's stop button has gone and the text has stopped changing, MultAI reads the answer once more through the site's own copy button, if it has one, to get Markdown.
 
 ## Privacy
 
 - Everything runs locally in your browser. No server of ours sees your prompt or the replies, and the extension pages load no remote fonts or scripts.
-- Each pane is the provider's own website, loaded under your own login. Your chats live on each provider's servers exactly as if you had opened their site in a regular tab.
-- Storage is limited to `chrome.storage.local`: the crew selection, layout settings (grid or tabs, panes per row, row heights, hidden rows), and the prompt library. The settings page can reset the crew or clear everything.
+- Each site is the provider's own website, loaded under your own login. Your chats live on each provider's servers exactly as if you had opened their site in a regular tab.
+- MultAI stores in `chrome.storage.local`, on this computer only:
+  - the models you ask, the view and the Sites layout;
+  - your saved prompts;
+  - **past questions**: for each finished round, the prompt, the names of attached files (not their content), each model's name, answer text, state and time taken, any verdicts, and the time it was asked. At most the newest 200 rounds and 3 MB are kept (older rounds are removed first), and each answer is cut at 60,000 characters. Rounds asked in a temporary chat are never stored.
+- The settings page can turn **Keep history** off, **Clear history**, reset the model choice, or clear everything.
 
 ![Settings page](figures/settings.png)
 
+*Sample content from the test harness in `tests/` (stub sites, not the real providers).*
+
 ## Keyboard shortcuts
 
-- **Cmd / Ctrl + Enter**: send the prompt to every active pane.
-- **Cmd / Ctrl + K**: focus the prompt box.
-- **Cmd / Ctrl + /**: open the prompt library.
-- **Cmd / Ctrl + Shift + C**: open or close the Compare drawer.
-- **Alt (Option) + 1…9**: show only the nth pane; in the Tabs layout, switch to its tab.
-- **Esc**: close the open popup or drawer.
+- **Cmd / Ctrl + Enter**: send the prompt to every selected model.
+- **Cmd / Ctrl + K**: focus the text box.
+- **Cmd / Ctrl + /**: open the saved prompts.
+- **Cmd / Ctrl + Shift + C**: switch between Answers and Sites (in 0.1 this opened the Compare drawer, which the Answers view replaces).
+- **Alt (Option) + 1…9**: in Answers, read the nth answer of the latest question alone; in Sites, show only the nth site (in the Tabs layout, switch to its tab).
+- **Esc**: close the open popup, panel or judge editor, or go back from one answer to all answers.
 
-Shortcuts work while the focus is on the cockpit itself; while you type inside a provider pane, that site receives the keys.
+Shortcuts work while the focus is on the cockpit itself; while you type inside a provider site, that site receives the keys.
 
 ## Supported providers
 
-| Provider | Standard chat | Temporary chat |
-| --- | --- | --- |
-| ChatGPT | yes | yes |
-| Claude | yes | yes |
-| Gemini | yes | yes |
-| Grok | yes | yes |
-| Meta AI | yes | no |
-| DeepSeek | yes | no |
-| Qwen | yes | yes |
+| Provider | Standard chat | Temporary chat | Markdown through the site's copy button |
+| --- | --- | --- | --- |
+| ChatGPT | yes | yes | yes |
+| Claude | yes | yes | yes |
+| Gemini | yes | yes | no (plain text) |
+| Grok | yes | yes | yes |
+| Meta AI | yes | no | yes |
+| DeepSeek | yes | no | yes |
+| Qwen | yes | yes | yes |
 
-Provider sites change their pages often. When a pane stops accepting prompts, the selectors at the top of `src/providers/<provider>/content.js` are the place to look.
+These are the paths the code takes; they are tested against stub pages, and real sites can differ. `docs/MANUAL_TEST.md` is a ten-minute check on the real sites.
 
 ## Permissions
 
 | Permission | Why |
 | --- | --- |
-| `storage` | Keep the crew, layout and prompt library in `chrome.storage.local`. |
-| `tabs` | Find and focus an open cockpit tab, and open a pane's chat in a new tab. |
+| `storage` | Keep the model choice, layout, saved prompts and past questions in `chrome.storage.local`. |
+| `tabs` | Find and focus an open cockpit tab, and open a site's chat in a new tab. |
 | `declarativeNetRequest`, `declarativeNetRequestWithHostAccess` | Remove the response headers that stop the seven provider sites from loading inside the cockpit's frames. |
-| Host access to the seven provider sites | Run the content scripts that type the prompt, press send and read the last reply, and apply the header rules above. |
+| Host access to the seven provider sites | Run the content scripts that type the prompt, press send and read the reply, and apply the header rules above. |
 
 ## Technical notes
 
-- Chrome extension, Manifest V3.
-- Each provider pane is an iframe. A per-provider content script handles prompt insertion, send, new chat, and reading the last response.
+- Chrome extension, Manifest V3, plain JavaScript and CSS, no build step.
+- Each provider site is an iframe. A per-provider content script handles prompt insertion, send, new chat and reading the last reply.
+- In the Answers view the provider frames stay mounted at full size underneath the opaque reading layer, because Chrome throttles rendering in cross-origin frames that are hidden or off screen and some sites stop updating then.
+- Answers are rendered by a small Markdown renderer (`src/cockpit/markdown.js`) that builds DOM nodes; text from a provider page is never inserted as HTML, and links are limited to http and https.
 - `declarativeNetRequest` removes the `X-Frame-Options`, `Content-Security-Policy` and cross-origin isolation headers (COOP, COEP, CORP, `Permissions-Policy`) from frame (`sub_frame`) responses of the seven provider domains so the cockpit page can host them. Pages opened in a normal tab keep their headers. A provider page framed by any other site would also lose them while the extension is enabled.
-- The cockpit and the content scripts talk with `window.postMessage`. The cockpit identifies each pane by its frame and checks that replies come from the provider's own domain.
-- Layout is CSS Grid; pane swap is HTML5 drag-and-drop; row resize is a small custom drag handler.
+- The cockpit and the content scripts talk with `window.postMessage`. The cockpit identifies each frame by its window and checks that replies come from the provider's own domain.
+- Tests: `tests/README.md` explains how to run the end-to-end tests against stub providers with a local Playwright and Chrome.
 
 ## Status
 
-This is version 0.1.1: early, functional, rough around the edges. Bug reports and patches welcome.
+Version 0.2.0. The Answers view, judging and past questions are new in this version and have been tested on stub pages only; please report sites where reading fails.
 
 ## License
 

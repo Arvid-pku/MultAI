@@ -14,3 +14,6 @@ yarn-error.log*
 .idea/
 .vscode/
 *.swp
+
+# Test output
+tests/out/

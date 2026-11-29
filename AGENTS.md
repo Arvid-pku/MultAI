@@ -2,7 +2,7 @@
 
 ## Project overview
 
-MultAI is a **Chrome extension** (Manifest V3) that embeds multiple AI chat providers (ChatGPT, Claude, Gemini, Grok, Meta AI, DeepSeek, Qwen) as iframes inside a single "cockpit" tab. Users type one prompt and broadcast it to all active providers simultaneously. There is **no backend server** — each iframe runs the real provider site under the user's own login, and all data stays in `chrome.storage.local`.
+MultAI is a **Chrome extension** (Manifest V3) that sends one prompt to several AI chat providers (ChatGPT, Claude, Gemini, Grok, Meta AI, DeepSeek, Qwen) and shows their answers side by side. The cockpit tab has two views over the same provider iframes: **Answers** (rounds of one prompt and every model's answer, read live from the pages and typeset by the extension, with judging inside the round and a local history of past questions) and **Sites** (the provider pages, tiled or as tabs). There is **no backend server** — each iframe runs the real provider site under the user's own login, and all data stays in `chrome.storage.local`.
 
 ## Tech stack
 
@@ -11,6 +11,7 @@ MultAI is a **Chrome extension** (Manifest V3) that embeds multiple AI chat prov
 - **No build step.** Load the repo folder directly as an unpacked Chrome extension.
 - **No npm/yarn dependencies.** No `package.json`, no `node_modules`.
 - **No CI/CD, linter, or formatter** configured in the repo.
+- **Tests**: `tests/` holds end-to-end tests that run against stub provider pages with a Playwright installed elsewhere (`MULTAI_PLAYWRIGHT_DIR`); see `tests/README.md`. `docs/MANUAL_TEST.md` is the check on the real sites.
 
 ## Architecture
 
@@ -39,6 +40,10 @@ MultAI is a **Chrome extension** (Manifest V3) that embeds multiple AI chat prov
 
 **Communication:** Cockpit ↔ provider content scripts talk via `window.postMessage` with `multai:*`-prefixed message types. `sendToPane()` in `src/shared/messaging.js` posts a message and awaits a reply matched by `_replyTo`.
 
+**Reading answers:** `src/cockpit/reader.js`. Before sending, a baseline from `multai:peek-reply` (count of reply elements, text of the last one; read-only). After sending, poll `multai:peek-reply` every 700 ms and `multai:probe` every second poll; a reply is new when the count grows or the last text differs from the baseline. Finished = no stop button and text unchanged for two polls (six if generation state is unknown); then one `multai:read-last`, which may click the site's copy button once to get Markdown. Limits: 30 s to start, 5 min total, three failed polls = "cannot read". A content script that does not know `multai:peek-reply` answers `multai:error`, and the answer column says it cannot read the page. Sending never depends on reading.
+
+**Frames under the reading layer:** Chrome throttles rendering in cross-origin frames that are `display: none` or off screen. In the Answers view the selected panes are stacked at full stage size under the opaque `#answers` layer (`#grid[data-mode="stack"]`), never hidden or moved off screen. See the comment above `ensurePanes()` in `cockpit.js`.
+
 **Readiness:** After every document load in a pane's iframe, the cockpit sends `multai:wake` (to any origin; it carries no data) every 500 ms until the content script replies `multai:ready`. The cockpit identifies the pane by `event.source`, checks that the origin belongs to the provider's domain, and stores that origin; all later messages to the pane go to that exact origin. A pane that has not answered after 20 s shows a fallback with Retry and Open in new tab. Ready panes are probed every 4 s while they are generating or have no chat input (signed out).
 
 ## Directory layout
@@ -51,9 +56,13 @@ src/
   background/
     service-worker.js      DNR setup, action click handler, tab management
   cockpit/
-    cockpit.html/css/js    Main UI: pane grid, broadcast, compare, bench, library
+    cockpit.html/css/js    Main UI: views, composer and chips, panes, send, judge, history panel, shortcuts
+    reader.js              Reads one answer while it is written (see "Reading answers")
+    round-view.js          DOM of a round: answer columns, strip, reading mode, judge editor
+    markdown.js            Markdown to DOM nodes (never innerHTML)
+    history.js             Past questions in chrome.storage.local (bounded), Markdown export
   options/
-    options.html/css/js    Settings page: crew toggles, shortcut list, reset and clear
+    options.html/css/js    Settings page: model toggles, shortcut list, history (keep, clear), reset and clear
   shared/
     providers.js           Provider registry (ids, labels, URLs, origins)
     messaging.js           MSG constants, sendToPane() helper
@@ -77,22 +86,21 @@ src/
 |--------|---------------|
 | `src/shared/providers.js` | Single source of truth for provider metadata: id, label, default URL, temporary-chat URL, `postMessage` origin. Exports `DEFAULT_CREW`. |
 | `src/shared/messaging.js` | Message protocol constants (`MSG.WAKE`, `MSG.BROADCAST`, etc.) and `sendToPane()` with timeout support. |
-| `src/cockpit/cockpit.js` | Main UI controller. Manages pane lifecycle, layout (grid/tabs), broadcast dispatch, Compare drawer, Judge, prompt library, bench, keyboard shortcuts. State persists via `chrome.storage.local` under `multai.*` keys and follows changes made on the settings page (`chrome.storage.onChanged`). |
+| `src/cockpit/cockpit.js` | Main UI controller: the two views, pane lifecycle and Sites layout (tiles, tabs, focus, stack), composer chips, send, rounds and readers, judge, past questions, prompt library, keyboard shortcuts. State persists in `multai.state` (`crew`, `view`, `layoutMode`, `maxPerRow`, `activeTab`, `sitesFocus`) and follows changes made on the settings page. |
+| `src/cockpit/history.js` | `multai.history` (rounds, newest 200 and 3 MB at most, answers cut at 60,000 chars) and `multai.prefs.keepHistory`. Temporary-chat rounds are never saved. |
 | `src/providers/_runtime.js` | Shared content-script framework (isolated world). Provides `setPrompt`, `submit`, `attachFiles`, `readLast`, and `register(config)` which wires up the `postMessage` listener for all standard operations. |
 | `src/providers/*/content.js` | Per-provider selectors and overrides. All providers call `__multaiRuntime.register({...})`. |
 | `src/background/service-worker.js` | Installs dynamic DNR rules, opens the cockpit on first install, opens/focuses it on action click, handles `multai:open-in-tab` (https URLs only). |
 
 ## Judge feature
 
-Each pane header has a **Judge** button that collects the last assistant reply from other panes and composes a meta-prompt asking the selected model to evaluate them.
-
-- **`skipSubmit` flag:** The `BROADCAST` payload supports an optional `skipSubmit: true` boolean. When set, provider content scripts fill the chat input but do **not** auto-submit, giving the user a chance to review or edit the prompt. The judge flow uses this flag; normal broadcast does not.
-- **Judge picker popup:** Clicking the Judge button opens a popup dialog (`#judge-picker`) listing all other ready panes with checkboxes (all checked by default). The user selects which models' responses to include, then clicks "Judge" to proceed. The popup HTML lives in `cockpit.html`; styles are in `cockpit.css` under `.judge-picker*`.
+"Ask one model to judge" (round actions) opens an editor inside the round: tick the answers to include, choose a judge model that is ready, edit the composed prompt, send. The prompt is sent with the normal `multai:broadcast` path (submitted), and the verdict is read with the same reader into a "Verdict by <model>" block of that round. The `skipSubmit` flag of `BROADCAST` still exists in the content scripts but the cockpit no longer uses it.
 
 ## Conventions
 
 - **Message prefix:** All cross-context message types use the `multai:` prefix (e.g. `multai:wake`, `multai:broadcast`, `multai:ready`).
-- **Storage keys:** All `chrome.storage.local` keys are prefixed with `multai.` (e.g. `multai.state`, `multai.plans`, `multai.library`).
+- **Storage keys:** All `chrome.storage.local` keys are prefixed with `multai.` (`multai.state`, `multai.library`, `multai.history`, `multai.prefs`).
+- **Provider text:** never assign text from a provider page to `innerHTML`; use `markdown.js` or `textContent`.
 - **Console logging:** Use `[multai]` or `[multai-<provider>]` prefixes for all `console.log`/`console.warn` output.
 - **Provider content scripts:** Place selectors at the top of each `content.js` for easy patching when provider sites change their DOM.
 - **Error handling:** Wrap brittle DOM queries and `postMessage` paths in try/catch.
