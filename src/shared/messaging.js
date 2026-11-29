@@ -13,6 +13,10 @@ export const MSG = {
   SET_SETTINGS_ACK: 'multai:set-settings-ack',
   READ_LAST: 'multai:read-last',
   READ_LAST_RESULT: 'multai:read-last-result',
+  // Optional: a content script that does not know it replies multai:error,
+  // and the cockpit then shows "cannot read this answer" with a link to the site.
+  PEEK_REPLY: 'multai:peek-reply',
+  PEEK_REPLY_RESULT: 'multai:peek-reply-result',
   READ_SELECTION: 'multai:read-selection',
   READ_SELECTION_RESULT: 'multai:read-selection-result',
   GET_URL: 'multai:get-url',

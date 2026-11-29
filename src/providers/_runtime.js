@@ -279,6 +279,24 @@
     return { text: '', html: '' };
   }
 
+  // Number of reply elements and the plain text of the last one, from the
+  // first selector that matches. The count lets the cockpit tell a new reply
+  // from the previous round's reply.
+  const PEEK_MAX_CHARS = 200000;
+  function peekReply(selectors) {
+    for (const sel of selectors || []) {
+      try {
+        const els = document.querySelectorAll(sel);
+        if (els.length) {
+          const last = els[els.length - 1];
+          const text = (last.innerText || last.textContent || '').replace(/ /g, ' ').trim();
+          return { count: els.length, text: text.slice(0, PEEK_MAX_CHARS) };
+        }
+      } catch (_) { /* try next */ }
+    }
+    return { count: 0, text: '' };
+  }
+
   async function readLastViaCopy(copyButtonSelectors, lastResponseSelectors) {
     const btns = findAll(copyButtonSelectors);
     if (btns.length) {
@@ -336,6 +354,13 @@
                   config.lastResponseSelectors || []
                 );
             reply({ type: 'multai:read-last-result', text: r.text || '', html: r.html || '' });
+            break;
+          }
+          case 'multai:peek-reply': {
+            // Read-only look at the last reply while a model is writing. It
+            // never clicks anything; the cockpit polls it about once a second.
+            const r = peekReply(config.lastResponseSelectors || []);
+            reply({ type: 'multai:peek-reply-result', count: r.count, text: r.text });
             break;
           }
           case 'multai:read-selection': {
