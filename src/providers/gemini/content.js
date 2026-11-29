@@ -47,11 +47,17 @@
     ]
   };
 
+  // Time of the last click on the temporary-chat button. The button is a toggle and the
+  // page needs a moment to show the temporary header, so a second probe that arrives
+  // right after the first must not click again (that would switch the mode back off).
+  let lastTempChatClick = 0;
+  const TEMP_CHAT_CLICK_GAP_MS = 5000;
+
   async function probe() {
     // If the URL has #temporary-chat, try to activate it if not already in that mode.
     if (location.hash === '#temporary-chat') {
       const btn = R.findFirst(S.tempChatButton);
-      if (btn && R.isUsable(btn)) {
+      if (btn && R.isUsable(btn) && Date.now() - lastTempChatClick > TEMP_CHAT_CLICK_GAP_MS) {
         const input = R.findFirst(S.promptInput);
         const isTemp = !!document.querySelector('[data-test-id="temporary-chat-header"]') ||
                        document.body.innerText.includes('Temporary Chat') ||
@@ -62,6 +68,7 @@
           history.replaceState(null, null, ' ');
         } else {
           console.log('[multai-gemini] triggering temporary chat mode');
+          lastTempChatClick = Date.now();
           btn.click();
           // Force click event if button.click() is insufficient in Angular
           btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
