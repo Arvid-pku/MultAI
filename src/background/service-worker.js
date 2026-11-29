@@ -34,7 +34,7 @@ async function ensureDynamicDNR() {
       },
       condition: {
         requestDomains: PROVIDER_DOMAINS,
-        resourceTypes: ['main_frame', 'sub_frame']
+        resourceTypes: ['sub_frame']
       }
     }];
     await chrome.declarativeNetRequest.updateDynamicRules({
@@ -55,32 +55,54 @@ if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   ensureDynamicDNR();
-  chrome.tabs.create({ url: COCKPIT_URL });
+  // Open the cockpit on first install only, not on every update or reload.
+  if (details?.reason === 'install') chrome.tabs.create({ url: COCKPIT_URL });
 });
 
 chrome.runtime.onStartup.addListener(ensureDynamicDNR);
 
-chrome.action.onClicked.addListener(async () => {
+export async function openCockpit() {
   const existing = await chrome.tabs.query({ url: COCKPIT_URL });
   if (existing.length > 0) {
     const tab = existing[0];
     await chrome.tabs.update(tab.id, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
-    return;
+    return tab;
   }
-  await chrome.tabs.create({ url: COCKPIT_URL });
+  return chrome.tabs.create({ url: COCKPIT_URL });
+}
+
+chrome.action.onClicked.addListener(() => {
+  openCockpit().catch(err => console.error('[multai] could not open the cockpit:', err));
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'multai:open-in-tab' && message.url) {
-    chrome.tabs.create({ url: message.url });
-    sendResponse({ ok: true });
+// Only https pages may be opened through the "open in tab" message.
+export function isOpenableUrl(url) {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) return false;
+  if (message?.type === 'multai:open-in-tab') {
+    if (!isOpenableUrl(message.url)) {
+      sendResponse({ ok: false, error: 'only https URLs can be opened' });
+      return false;
+    }
+    chrome.tabs.create({ url: message.url })
+      .then(() => sendResponse({ ok: true }))
+      .catch(err => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
   }
   if (message?.type === 'multai:debug-rules') {
-    chrome.declarativeNetRequest.getDynamicRules().then(rules => sendResponse({ rules }));
+    chrome.declarativeNetRequest.getDynamicRules()
+      .then(rules => sendResponse({ rules }))
+      .catch(err => sendResponse({ rules: [], error: String(err?.message || err) }));
     return true;
   }
   return false;
