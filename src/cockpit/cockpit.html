@@ -9,110 +9,113 @@
   <link rel="stylesheet" href="../shared/design-tokens.css">
   <link rel="stylesheet" href="cockpit.css">
 </head>
-<body>
+<body data-view="answers">
   <header class="topbar">
     <div class="brand">
       <img class="brand-logo" src="../../assets/icon.svg" alt="">
-      <h1>MultAI</h1>
-      <span class="brand-subtitle">one prompt, many minds</span>
+      <span class="brand-name">MultAI</span>
     </div>
-    <nav class="topnav" aria-label="Cockpit controls">
-      <div class="topnav-actions">
-        <button type="button" class="link" data-action="new-conversation" title="Start a new conversation in every active pane">New chat</button>
-        <button type="button" class="link" data-action="new-temporary-chat" title="Start a temporary (incognito) chat in every pane that supports it">Temporary</button>
-        <button type="button" class="link" data-action="compare" title="Read the latest reply from every pane side by side" data-shortcut="Shift+C">Compare</button>
-      </div>
-      <div class="topnav-group" role="group" aria-label="Layout">
-        <span class="topnav-label" aria-hidden="true">Layout</span>
-        <button type="button" class="chip" data-layout="grid">Grid</button>
-        <button type="button" class="chip" data-layout="tabs">Tabs</button>
-      </div>
-      <div class="topnav-group topnav-per-row" role="group" aria-label="Panes per row">
-        <span class="topnav-label" aria-hidden="true">Per row</span>
-        <button type="button" class="chip" data-per-row="1">1</button>
-        <button type="button" class="chip" data-per-row="2">2</button>
-        <button type="button" class="chip" data-per-row="3">3</button>
-        <button type="button" class="chip" data-per-row="4">4</button>
-      </div>
-      <div class="topnav-group" role="group" aria-label="Show">
-        <span class="topnav-label" aria-hidden="true">Show</span>
-        <button type="button" class="chip" id="controls-toggle" title="Show or hide the Crew row">Crew</button>
-        <button type="button" class="chip" id="prompt-toggle" title="Show or hide the prompt box">Prompt</button>
-      </div>
+    <div class="views" role="group" aria-label="View">
+      <button type="button" class="view-btn" data-view-btn="answers" aria-pressed="true">Answers</button>
+      <button type="button" class="view-btn" data-view-btn="sites" aria-pressed="false">Sites</button>
+    </div>
+    <p class="temp-flag" id="temp-flag" hidden>Temporary chat. Questions are not saved.</p>
+    <nav class="top-actions" aria-label="Conversation">
+      <button type="button" class="link" id="history-btn" aria-expanded="false" aria-controls="history-panel">Past questions</button>
+      <button type="button" class="link" data-action="new-conversation" title="Start a new conversation on every selected site">New chat</button>
+      <button type="button" class="link" data-action="new-temporary-chat" title="Start a temporary chat on every selected site that has one; questions asked in it are not saved">Temporary chat</button>
       <button type="button" class="link" data-action="open-settings">Settings</button>
     </nav>
   </header>
 
-  <section class="controls" id="controls">
-    <div class="control-row">
-      <span class="control-label">Crew</span>
-      <div class="crew" id="crew"></div>
+  <main class="stage" id="stage">
+    <!-- The provider pages. In the Answers view they stay mounted at full size
+         directly underneath the opaque reading layer (see layoutSites()). -->
+    <section class="sites" id="sites" aria-label="Sites">
+      <div class="sites-bar" id="sites-bar">
+        <p class="sites-intro" id="sites-intro" hidden>
+          Sign in to each site below. A model is ready when its chip under the text box shows a filled dot.
+          <button type="button" class="btn-ghost" id="intro-go">Go to Answers</button>
+        </p>
+        <div class="tab-bar" id="tab-bar" role="group" aria-label="Sites"></div>
+        <div class="sites-controls">
+          <button type="button" class="link" id="show-all" hidden>Show all sites</button>
+          <div class="seg" role="group" aria-label="Layout">
+            <button type="button" class="seg-btn" data-layout="grid" aria-pressed="true">Tiles</button>
+            <button type="button" class="seg-btn" data-layout="tabs" aria-pressed="false">Tabs</button>
+          </div>
+          <div class="seg" role="group" aria-label="Tiles per row" id="per-row">
+            <button type="button" class="seg-btn" data-per-row="1" aria-label="1 per row">1</button>
+            <button type="button" class="seg-btn" data-per-row="2" aria-label="2 per row">2</button>
+            <button type="button" class="seg-btn" data-per-row="3" aria-label="3 per row">3</button>
+            <button type="button" class="seg-btn" data-per-row="4" aria-label="4 per row">4</button>
+          </div>
+        </div>
+      </div>
+      <div class="grid" id="grid"></div>
+    </section>
+
+    <section class="answers" id="answers" aria-label="Answers">
+      <div class="past-bar" id="past-bar" hidden>
+        <span id="past-label">Past question</span>
+        <div class="past-actions">
+          <button type="button" class="link" id="past-export">Export</button>
+          <button type="button" class="link" id="past-delete">Delete</button>
+          <button type="button" class="btn-ghost" id="past-back">Back to the current conversation</button>
+        </div>
+      </div>
+      <div class="conversation" id="conversation" aria-live="off"></div>
+      <div class="empty" id="empty">
+        <h1 class="empty-title">Ask once, read every answer here.</h1>
+        <p class="empty-text">Type below and press <kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd>. Each selected model's answer appears side by side as it is written. Follow-up questions add rounds below.</p>
+        <p class="empty-text" id="empty-none-ready" hidden>No site is ready yet. <button type="button" class="link inline" id="empty-sites">Open Sites</button> to sign in.</p>
+        <div class="empty-recent" id="empty-recent" hidden>
+          <h2>Recent questions</h2>
+          <ul id="empty-recent-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <aside class="history" id="history-panel" hidden aria-labelledby="history-title">
+      <header class="history-head">
+        <h2 id="history-title">Past questions</h2>
+        <button type="button" class="link" id="history-close">Close</button>
+      </header>
+      <label class="sr-only" for="history-search">Search past questions</label>
+      <input type="search" id="history-search" placeholder="Search questions and answers" autocomplete="off">
+      <ul class="history-list" id="history-list"></ul>
+      <p class="history-foot" id="history-foot"></p>
+    </aside>
+  </main>
+
+  <footer class="composer" id="composer">
+    <div class="composer-inner" id="composer-inner">
+      <div class="attachments" id="attachments" hidden></div>
+      <label for="prompt" class="sr-only">Prompt</label>
+      <textarea id="prompt" rows="1" placeholder="Ask the selected models"></textarea>
+      <div class="composer-row">
+        <div class="chips" id="chips" role="group" aria-label="Models to ask"></div>
+        <div class="composer-actions">
+          <button type="button" class="link" id="attach-btn">Attach</button>
+          <button type="button" class="link" id="library-btn" aria-haspopup="dialog" aria-expanded="false" data-shortcut="/">Saved prompts</button>
+          <span class="hint" id="send-hint">Ctrl+Enter</span>
+          <button type="button" class="btn-primary" id="send">Send</button>
+        </div>
+      </div>
+      <input type="file" id="file-input" multiple hidden>
     </div>
-  </section>
 
-  <section class="prompt-area" id="prompt-area">
-    <label for="prompt" class="sr-only">Prompt</label>
-    <div class="attachments" id="attachments" hidden></div>
-    <textarea id="prompt" placeholder="Ask the crew. The prompt goes to every active pane." rows="3"></textarea>
-    <div class="prompt-footer">
-      <div class="prompt-footer-left">
-        <button type="button" class="link" id="attach-btn">Attach</button>
-        <button type="button" class="link" id="library-btn" title="Saved prompts" data-shortcut="/" aria-haspopup="dialog">Library</button>
-        <span class="hint hint-attach">or drop / paste files</span>
-      </div>
-      <div class="prompt-footer-right">
-        <span class="hint" id="send-hint">Ctrl+Enter to send</span>
-        <button type="button" class="btn-primary" id="send">Send</button>
-      </div>
+    <div class="library-popup" id="library-popup" hidden role="dialog" aria-labelledby="library-title">
+      <header class="library-header">
+        <h3 id="library-title">Saved prompts</h3>
+        <div class="library-actions">
+          <button type="button" class="btn-ghost" id="library-save">Save current</button>
+          <button type="button" class="link" id="library-close">Close</button>
+        </div>
+      </header>
+      <ul class="library-list" id="library-list"></ul>
     </div>
-    <input type="file" id="file-input" multiple hidden>
-  </section>
-
-  <section class="grid" id="grid" aria-label="Active providers"></section>
-
-  <aside class="bench" id="bench" aria-label="Bench"></aside>
-
-  <!-- Prompt library popup -->
-  <div class="library-popup" id="library-popup" hidden role="dialog" aria-labelledby="library-title">
-    <header class="library-header">
-      <h3 id="library-title">Saved prompts</h3>
-      <div class="library-actions">
-        <button type="button" class="btn-ghost" id="library-save">Save current</button>
-        <button type="button" class="link" id="library-close">Close</button>
-      </div>
-    </header>
-    <ul class="library-list" id="library-list"></ul>
-  </div>
-
-  <!-- Compare drawer -->
-  <div class="drawer" id="compare-drawer" hidden role="dialog" aria-labelledby="compare-title">
-    <header class="drawer-header">
-      <div>
-        <h2 id="compare-title">Compare responses</h2>
-        <span class="drawer-subtitle">The latest reply from each active pane</span>
-      </div>
-      <div class="drawer-actions">
-        <button type="button" class="link" id="compare-refresh">Refresh</button>
-        <button type="button" class="btn-ghost" id="compare-export">Export markdown</button>
-        <button type="button" class="link" id="compare-close">Close</button>
-      </div>
-    </header>
-    <div class="drawer-body" id="compare-body"></div>
-  </div>
-
-  <!-- Judge picker popup -->
-  <div class="judge-picker" id="judge-picker" hidden role="dialog" aria-labelledby="judge-picker-title">
-    <header class="judge-picker-header">
-      <h3 id="judge-picker-title">Ask to judge</h3>
-      <button type="button" class="link" id="judge-picker-close">Cancel</button>
-    </header>
-    <p class="judge-picker-note">Replies to include. The judge prompt is typed into the pane but not sent.</p>
-    <ul class="judge-picker-list" id="judge-picker-list"></ul>
-    <footer class="judge-picker-footer">
-      <button type="button" class="link" id="judge-picker-toggle-all">Toggle all</button>
-      <button type="button" class="btn-primary" id="judge-picker-confirm">Judge</button>
-    </footer>
-  </div>
+  </footer>
 
   <div class="banner" id="banner" role="status" aria-live="polite"></div>
 

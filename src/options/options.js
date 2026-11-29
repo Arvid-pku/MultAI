@@ -1,4 +1,5 @@
 import { PROVIDERS, DEFAULT_CREW } from '../shared/providers.js';
+import { HISTORY_KEY, PREFS_KEY, loadHistory, clearHistory } from '../cockpit/history.js';
 
 const STATE_KEY = 'multai.state';
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -15,7 +16,6 @@ async function loadState() {
 async function saveCrew(crew) {
   const state = await loadState();
   state.crew = crew;
-  state.focusReturn = null;
   await chrome.storage.local.set({ [STATE_KEY]: state });
 }
 
@@ -54,8 +54,8 @@ async function renderCrew() {
     el.appendChild(row);
   }
   document.getElementById('crew-summary').textContent = crew.length
-    ? `Active: ${labelsOf(crew).join(', ')}.`
-    : 'No provider is active. The cockpit will show an empty grid until you turn one on.';
+    ? `Asked: ${labelsOf(crew).join(', ')}.`
+    : 'No model is selected. The cockpit sends nothing until you turn one on.';
 }
 
 function setStatus(text) {
@@ -65,20 +65,47 @@ function setStatus(text) {
 document.getElementById('reset-crew').addEventListener('click', async () => {
   await saveCrew([...DEFAULT_CREW]);
   await renderCrew();
-  setStatus(`Crew reset to ${labelsOf(DEFAULT_CREW).join(', ')}.`);
+  setStatus(`Models reset to ${labelsOf(DEFAULT_CREW).join(', ')}.`);
 });
 
 document.getElementById('clear-data').addEventListener('click', async () => {
-  const ok = confirm('Clear all MultAI settings and saved prompts?\n\nYour chats on each provider website are untouched.');
+  const ok = confirm('Clear all MultAI settings, saved prompts and past questions?\n\nYour chats on each provider website are untouched.');
   if (!ok) return;
   await chrome.storage.local.clear();
   await renderCrew();
+  await renderHistory();
   setStatus('All MultAI data was cleared.');
+});
+
+async function renderHistory() {
+  const saved = await chrome.storage.local.get(PREFS_KEY);
+  const keep = saved[PREFS_KEY]?.keepHistory !== false;
+  const t = document.getElementById('keep-history');
+  t.classList.toggle('is-on', keep);
+  t.setAttribute('aria-checked', String(keep));
+  const n = (await loadHistory()).length;
+  document.getElementById('history-count').textContent = (n === 1 ? '1 past question is kept.' : `${n} past questions are kept.`) + (keep ? '' : ' New questions are not kept.');
+  document.getElementById('clear-history').disabled = n === 0;
+}
+
+document.getElementById('keep-history').addEventListener('click', async () => {
+  const saved = await chrome.storage.local.get(PREFS_KEY);
+  const prefs = { ...(saved[PREFS_KEY] || {}) };
+  prefs.keepHistory = prefs.keepHistory === false;
+  await chrome.storage.local.set({ [PREFS_KEY]: prefs });
+  await renderHistory();
+});
+
+document.getElementById('clear-history').addEventListener('click', async () => {
+  if (!confirm('Delete every past question kept by MultAI?\n\nYour chats on each provider website are untouched.')) return;
+  await clearHistory();
+  await renderHistory();
 });
 
 // Keep the page in sync when the cockpit changes the crew.
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area === 'local' && STATE_KEY in changes) renderCrew();
+  if (area === 'local' && (HISTORY_KEY in changes || PREFS_KEY in changes)) renderHistory();
 });
 
 if (IS_MAC) {
@@ -86,4 +113,4 @@ if (IS_MAC) {
   for (const k of document.querySelectorAll('kbd[data-alt]')) k.textContent = 'Option';
 }
 
-renderCrew().catch(err => console.error('[multai] could not load settings', err));
+Promise.all([renderCrew(), renderHistory()]).catch(err => console.error('[multai] could not load settings', err));

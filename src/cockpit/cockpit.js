@@ -1,56 +1,63 @@
 import { PROVIDERS, DEFAULT_CREW, getProvider } from '../shared/providers.js';
 import { MSG, sendToPane } from '../shared/messaging.js';
 import { MAX_ATTACHMENT_BYTES, formatSize, truncateName } from '../shared/attachments.js';
+import { takeBaseline, readAnswer } from './reader.js';
+import {
+  buildRound, paintAnswer, layoutRound, toggleReading, addVerdict,
+  openJudgeEditor, closeJudgeEditor, isTerminal
+} from './round-view.js';
+import {
+  HISTORY_KEY, loadHistory, saveRound, deleteRound, matches, roundToMarkdown, firstLine, MAX_ROUNDS
+} from './history.js';
 
 const STATE_KEY = 'multai.state';
 const LIBRARY_KEY = 'multai.library';
 
 const DEFAULT_STATE = {
-  crew: [...DEFAULT_CREW],
-  focusReturn: null,    // crew to restore when leaving single-pane focus
-  benchCollapsed: false,
-  controlsCollapsed: false,
-  promptCollapsed: false,
-  maxPerRow: 3,
-  rowHeights: [],
-  layoutMode: 'grid',   // 'grid' | 'tabs'
-  activeTab: null       // providerId shown in tabs mode
+  crew: [...DEFAULT_CREW],   // models the composer sends to (chips that are on)
+  maxPerRow: 3,              // Sites view, tiles layout
+  layoutMode: 'grid',        // Sites view: 'grid' (tiles) | 'tabs'
+  activeTab: null,           // Sites view, tabs layout
+  sitesFocus: null,          // Sites view: one site shown alone (Focus)
+  view: 'answers'            // 'answers' | 'sites'
 };
 
 const state = structuredClone(DEFAULT_STATE);
-
-const DEFAULT_ROW_HEIGHT = 720;
-const MIN_ROW_HEIGHT = 240;
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const MOD = IS_MAC ? 'Cmd' : 'Ctrl';
+const MIN_TILE_HEIGHT = 360;
 
-const panes = {};                 // { [providerId]: { iframe, origin, ready, state, element } }
-let attachments = [];             // File[]
-let library = [];                 // [{ id, name, text }]
-let lastSentPrompt = '';          // kept for the Compare export after the box is cleared
+const panes = {};             // { [providerId]: { iframe, origin, ready, state, element, fallback } }
+let attachments = [];
+let library = [];
+let rounds = [];              // the current conversation
+let temporary = false;        // set by Temporary chat until New chat or reload
+let pastView = null;          // a past round being read, or null
+let history = [];             // cached list for the Past questions panel
+const readers = new Map();    // providerId -> { round, answer, ctl }
 
 /* ---------- Storage ---------- */
 
-// Copy a stored state object into `state`, dropping unknown provider ids and
-// malformed fields so a damaged or old record cannot break rendering.
 function adoptState(saved) {
   const valid = new Set(PROVIDERS.map(p => p.id));
   Object.assign(state, structuredClone(DEFAULT_STATE), saved || {});
   if (!Array.isArray(state.crew)) state.crew = [...DEFAULT_CREW];
   state.crew = [...new Set(state.crew)].filter(id => valid.has(id));
-  if (Array.isArray(state.focusReturn)) {
-    state.focusReturn = state.focusReturn.filter(id => valid.has(id));
-  } else {
-    state.focusReturn = null;
-  }
-  if (!Array.isArray(state.rowHeights)) state.rowHeights = [];
   state.maxPerRow = clamp(Number(state.maxPerRow) || 3, 1, 4);
+  if (state.layoutMode !== 'tabs') state.layoutMode = 'grid';
+  if (state.view !== 'sites') state.view = 'answers';
+  if (!valid.has(state.sitesFocus)) state.sitesFocus = null;
+  // Fields of version 0.1 that no longer exist.
+  for (const k of ['focusReturn', 'benchCollapsed', 'controlsCollapsed', 'promptCollapsed', 'rowHeights']) delete state[k];
 }
 
 async function loadState() {
   const saved = await chrome.storage.local.get(STATE_KEY);
-  const before = JSON.stringify(saved[STATE_KEY]?.crew);
+  const firstRun = !saved[STATE_KEY];
   adoptState(saved[STATE_KEY]);
-  if (saved[STATE_KEY] && JSON.stringify(state.crew) !== before) await saveState();
+  // First run: open the sites so the user can sign in.
+  if (firstRun) state.view = 'sites';
+  document.getElementById('sites-intro').hidden = !firstRun;
   render();
 }
 
@@ -59,22 +66,23 @@ function saveState() {
     .catch(err => console.warn('[multai] could not save state', err));
 }
 
-// The settings page edits the same record; follow its crew changes live.
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local') return;
   if (STATE_KEY in changes) {
     const next = changes[STATE_KEY].newValue;
     if (next && JSON.stringify(next.crew) === JSON.stringify(state.crew)) return;
+    const keep = { view: state.view, sitesFocus: state.sitesFocus };
     adoptState(next);
+    Object.assign(state, keep);
     render();
   }
   if (LIBRARY_KEY in changes) {
     library = changes[LIBRARY_KEY].newValue || [];
     if (!document.getElementById('library-popup').hidden) renderLibrary();
   }
+  if (HISTORY_KEY in changes) refreshHistory();
 });
 
-// Send a message to a pane at the origin its content script reported from.
 function ask(providerId, message, timeoutMs = 10000) {
   const pane = panes[providerId];
   const provider = getProvider(providerId);
@@ -90,400 +98,249 @@ async function saveLibrary() {
   await chrome.storage.local.set({ [LIBRARY_KEY]: library });
 }
 
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+const label = id => getProvider(id)?.label || id;
+
 /* ---------- Render ---------- */
 
 function render() {
-  renderCrew();
-  renderPerRow();
-  renderLayoutMode();
-  renderGrid();
-  updateFocusButtons();
-  renderBench();
-  applyControlsCollapsed();
-  applyPromptCollapsed();
+  ensurePanes();
+  renderView();
+  renderChips();
+  renderSitesBar();
+  layoutSites();
+  renderEmpty();
 }
 
-function renderLayoutMode() {
-  const mode = state.layoutMode === 'tabs' ? 'tabs' : 'grid';
-  document.body.dataset.layoutMode = mode;
-  for (const chip of document.querySelectorAll('.chip[data-layout]')) {
-    chip.classList.toggle('is-active', chip.dataset.layout === mode);
-    chip.setAttribute('aria-pressed', String(chip.dataset.layout === mode));
+function setView(view) {
+  const next = view === 'sites' ? 'sites' : 'answers';
+  if (state.view === next) return;
+  state.view = next;
+  if (next === 'answers') document.getElementById('sites-intro').hidden = true;
+  saveState();
+  renderView();
+  layoutSites();
+  if (next === 'answers') requestAnimationFrame(() => rounds.forEach(layoutRound));
+}
+
+function renderView() {
+  document.body.dataset.view = state.view;
+  for (const b of document.querySelectorAll('[data-view-btn]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.viewBtn === state.view));
   }
-  requestAnimationFrame(updateGridOffset);
+  document.getElementById('answers').inert = state.view !== 'answers';
+  // The sites stay on screen under the reading layer; keep them out of the
+  // tab order and the accessibility tree while they are covered.
+  document.getElementById('sites').inert = state.view !== 'sites';
 }
 
-function updateGridOffset() {
-  const grid = document.getElementById('grid');
-  if (!grid) return;
-  placeBench();
-  if (state.layoutMode !== 'tabs') {
-    grid.style.removeProperty('--grid-offset');
-    return;
-  }
-  // Measure space above the grid so the tabs pane fills remaining viewport.
-  const top = grid.getBoundingClientRect().top + window.scrollY;
-  const bottomPadding = 24;
-  grid.style.setProperty('--grid-offset', `${Math.max(0, top + bottomPadding)}px`);
-}
-
-// The bench is fixed to the right edge. Keep its top level with the grid so
-// it never covers the prompt box, and keep it in view while scrolling.
-function placeBench() {
-  const grid = document.getElementById('grid');
-  const bench = document.getElementById('bench');
-  if (!grid || !bench) return;
-  const top = Math.max(grid.getBoundingClientRect().top + 12, 16);
-  bench.style.top = `${Math.round(top)}px`;
-}
-
-window.addEventListener('resize', () => requestAnimationFrame(updateGridOffset));
-window.addEventListener('scroll', () => requestAnimationFrame(placeBench), { passive: true });
-
-function renderCrew() {
-  const el = document.getElementById('crew');
-  el.innerHTML = '';
-  for (const provider of PROVIDERS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const active = state.crew.includes(provider.id);
-    btn.className = 'crew-item' + (active ? ' is-active' : '');
-    btn.setAttribute('aria-pressed', String(active));
-    btn.textContent = provider.label;
-    btn.addEventListener('click', () => toggleCrew(provider.id));
-    el.appendChild(btn);
-  }
-}
-
-function renderPerRow() {
-  const value = state.maxPerRow || 3;
-  for (const chip of document.querySelectorAll('.chip[data-per-row]')) {
-    chip.classList.toggle('is-active', Number(chip.dataset.perRow) === value);
-    chip.setAttribute('aria-pressed', String(Number(chip.dataset.perRow) === value));
-  }
-}
-
-/* ---------- Render grid ---------- *
- * Panes are created at most once per provider and kept alive in the DOM.
- * Hiding a pane (display: none) keeps its iframe and chat state intact,
- * so removing and re-adding a provider never resets the conversation.
- * CSS Grid places visible panes; column count comes from state.maxPerRow.
+/* ---------- Sites ----------
+ * Panes are created once per selected model and kept in the DOM. A model
+ * whose chip is turned off keeps its pane (hidden), so turning it on again
+ * does not reload the site.
+ *
+ * Layout arrangement (why the frames are never hidden while in use): Chrome
+ * throttles rendering in cross-origin frames that are display:none or
+ * outside the viewport, and some chat sites stop updating their page then.
+ * So the selected panes always keep a real size inside the visible stage:
+ * - Sites view, Tiles: a grid that fits the stage when it can.
+ * - Sites view, Tabs or Focus: every pane fills the stage, stacked in one
+ *   grid cell; the chosen one is on top.
+ * - Answers view: the same stack as Tabs, and the Answers layer (opaque,
+ *   z-index above) covers it. The frames are laid out, rendered and inside
+ *   the viewport; they are only painted over.
  */
 
-function updateFocusButtons() {
-  for (const [id, pane] of Object.entries(panes)) {
-    const btn = pane.element?.querySelector('[data-pane-action="focus"]');
-    if (!btn) continue;
-    const label = getProvider(id)?.label || id;
-    const focused = isFocused(id);
-    btn.textContent = focused ? 'Show all' : 'Focus';
-    btn.title = focused ? 'Bring back the other panes' : `Show only ${label}`;
-    btn.setAttribute('aria-pressed', String(focused));
-  }
-}
-
-function renderGrid() {
+function ensurePanes() {
   const grid = document.getElementById('grid');
-  grid.classList.remove('is-dragging');
-  const tabsMode = state.layoutMode === 'tabs';
-  grid.classList.toggle('is-tabs-mode', tabsMode);
-
-  // Remove placeholder and tab bar from previous render
-  grid.querySelectorAll('.pane-placeholder-host').forEach(el => el.remove());
-  grid.querySelectorAll('.tab-bar').forEach(el => el.remove());
-  grid.querySelectorAll('.row-splitter').forEach(el => el.remove());
-
-  // Drop panes for providers that no longer exist in PROVIDERS at all
-  const validIds = new Set(PROVIDERS.map(p => p.id));
-  for (const id of Object.keys(panes)) {
-    if (!validIds.has(id)) {
-      panes[id]?.element?.remove();
-      delete panes[id];
-    }
-  }
-
-  if (state.crew.length === 0) {
-    // Hide every pane but keep their iframes alive
-    for (const id of Object.keys(panes)) {
-      if (panes[id].element) panes[id].element.classList.add('is-hidden');
-    }
-    const host = document.createElement('div');
-    host.className = 'pane-placeholder-host';
-    host.innerHTML = `
-      <div class="pane-placeholder">
-        <strong>No providers active.</strong>
-        <span>Click any name in the Crew row above to activate it.</span>
-      </div>
-    `;
-    grid.appendChild(host);
-    grid.style.setProperty('--cols', '1');
-    grid.style.gridTemplateRows = '';
-    return;
-  }
-
-  // Ensure a pane exists for each crew member (create once, reuse forever)
   for (const id of state.crew) {
     if (!panes[id]?.element) {
       const provider = getProvider(id);
-      if (provider) {
-        const pane = createPane(provider);
-        attachPaneSwapHandlers(pane, id);
-        grid.appendChild(pane);
-      }
+      if (provider) grid.appendChild(createPane(provider));
     }
   }
-
-  if (tabsMode) {
-    // Validate active tab, fall back to first crew member
-    if (!state.crew.includes(state.activeTab)) {
-      state.activeTab = state.crew[0];
-    }
-    renderTabBar(grid);
-
-    for (const id of Object.keys(panes)) {
-      const el = panes[id].element;
-      if (!el) continue;
-      el.style.order = '';
-      el.classList.toggle('is-hidden', id !== state.activeTab);
-    }
-    grid.style.setProperty('--cols', '1');
-    grid.style.gridTemplateRows = '';
-    return;
-  }
-
-  // Grid mode: show / hide based on crew membership and set grid order
-  const maxCols = clamp(state.maxPerRow || 3, 1, 4);
-  const cols = Math.min(maxCols, state.crew.length);
-  grid.style.setProperty('--cols', String(cols));
-
-  for (const id of Object.keys(panes)) {
-    const el = panes[id].element;
-    if (!el) continue;
-    const idx = state.crew.indexOf(id);
-    if (idx === -1) {
-      el.classList.add('is-hidden');
-      el.style.order = '';
-    } else {
-      el.classList.remove('is-hidden');
-      el.style.order = String(idx);
-    }
-  }
-
-  syncRowHeights();
-  applyGridTemplateRows();
-  renderRowSplitters();
 }
 
-function renderTabBar(grid) {
-  const bar = document.createElement('div');
-  bar.className = 'tab-bar';
+function sitesMode() {
+  if (state.view === 'answers') return 'stack';
+  if (state.sitesFocus && state.crew.includes(state.sitesFocus)) return 'focus';
+  return state.layoutMode === 'tabs' ? 'tabs' : 'grid';
+}
+
+function layoutSites() {
+  const grid = document.getElementById('grid');
+  const mode = sitesMode();
+  grid.dataset.mode = mode;
+  const shown = state.crew.filter(id => panes[id]?.element);
+  let top = null;
+  if (mode === 'focus') top = state.sitesFocus;
+  if (mode === 'tabs') {
+    if (!shown.includes(state.activeTab)) state.activeTab = shown[0] || null;
+    top = state.activeTab;
+  }
+  for (const [id, pane] of Object.entries(panes)) {
+    const idx = state.crew.indexOf(id);
+    pane.element.classList.toggle('is-hidden', idx === -1);
+    pane.element.style.order = idx === -1 ? '' : String(idx);
+    pane.element.classList.toggle('is-top', id === top);
+    updateFocusButton(id);
+  }
+  if (mode === 'grid') {
+    const cols = Math.max(1, Math.min(state.maxPerRow, shown.length));
+    const rows = Math.max(1, Math.ceil(shown.length / cols));
+    const sites = document.getElementById('sites');
+    const bar = document.getElementById('sites-bar');
+    const avail = sites.clientHeight - bar.offsetHeight - 16 - (rows - 1) * 12;
+    grid.style.setProperty('--cols', String(cols));
+    grid.style.setProperty('--row-h', `${Math.max(MIN_TILE_HEIGHT, Math.floor(avail / rows))}px`);
+  }
+  document.getElementById('show-all').hidden = mode !== 'focus';
+  renderTabBar(mode);
+  let empty = grid.querySelector('.grid-empty');
+  if (!shown.length) {
+    if (!empty) {
+      empty = document.createElement('p');
+      empty.className = 'grid-empty';
+      empty.textContent = 'No model is selected. Turn one on with the chips under the text box.';
+      grid.appendChild(empty);
+    }
+  } else if (empty) empty.remove();
+}
+
+function renderTabBar(mode) {
+  const bar = document.getElementById('tab-bar');
+  bar.replaceChildren();
+  bar.hidden = mode !== 'tabs';
+  if (mode !== 'tabs') return;
   for (const id of state.crew) {
-    const provider = getProvider(id);
-    if (!provider) continue;
     const tab = document.createElement('button');
     tab.type = 'button';
-    tab.className = 'tab' + (id === state.activeTab ? ' is-active' : '');
-    tab.textContent = provider.label;
-    tab.title = provider.label;
+    tab.className = 'tab';
+    tab.textContent = label(id);
+    tab.setAttribute('aria-pressed', String(id === state.activeTab));
     tab.addEventListener('click', () => setActiveTab(id));
     bar.appendChild(tab);
   }
-  grid.prepend(bar);
 }
 
-function setActiveTab(providerId) {
-  if (state.activeTab === providerId) return;
-  state.activeTab = providerId;
+function renderSitesBar() {
+  for (const b of document.querySelectorAll('[data-layout]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.layout === state.layoutMode));
+  }
+  for (const b of document.querySelectorAll('[data-per-row]')) {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.perRow) === state.maxPerRow));
+  }
+  document.getElementById('per-row').hidden = state.layoutMode !== 'grid';
+}
+
+function setActiveTab(id) {
+  state.activeTab = id;
+  state.sitesFocus = null;
   saveState();
-  renderGrid();
+  layoutSites();
 }
 
 function setLayoutMode(mode) {
-  const next = mode === 'tabs' ? 'tabs' : 'grid';
-  if (state.layoutMode === next) return;
-  state.layoutMode = next;
-  if (next === 'tabs' && !state.crew.includes(state.activeTab)) {
-    state.activeTab = state.crew[0] || null;
-  }
+  state.layoutMode = mode === 'tabs' ? 'tabs' : 'grid';
+  state.sitesFocus = null;
   saveState();
-  renderLayoutMode();
-  renderGrid();
+  renderSitesBar();
+  layoutSites();
 }
 
-function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-
-/* ---------- Row resize ---------- */
-
-function syncRowHeights() {
-  const maxCols = clamp(state.maxPerRow || 3, 1, 4);
-  const cols = Math.min(maxCols, state.crew.length);
-  const rows = state.crew.length === 0 ? 0 : Math.max(1, Math.ceil(state.crew.length / Math.max(cols, 1)));
-  if (!Array.isArray(state.rowHeights)) state.rowHeights = [];
-  while (state.rowHeights.length < rows) state.rowHeights.push(DEFAULT_ROW_HEIGHT);
-  if (state.rowHeights.length > rows) state.rowHeights.length = rows;
-  return { cols, rows };
+function setMaxPerRow(n) {
+  state.maxPerRow = clamp(Number(n) || 3, 1, 4);
+  saveState();
+  renderSitesBar();
+  layoutSites();
 }
 
-function applyGridTemplateRows() {
-  const grid = document.getElementById('grid');
-  const { rows } = syncRowHeights();
-  if (rows <= 1) {
-    grid.style.gridTemplateRows = '';
-  } else {
-    grid.style.gridTemplateRows = state.rowHeights.map(h => `${h}px`).join(' ');
-  }
+function focusPane(id) {
+  state.sitesFocus = state.sitesFocus === id ? null : id;
+  saveState();
+  layoutSites();
 }
 
-function renderRowSplitters() {
-  const grid = document.getElementById('grid');
-  grid.querySelectorAll('.row-splitter').forEach(el => el.remove());
-  const { rows } = syncRowHeights();
-  if (rows < 2) return;
-  for (let i = 0; i < rows - 1; i++) {
-    const splitter = document.createElement('div');
-    splitter.className = 'row-splitter';
-    splitter.dataset.row = String(i);
-    splitter.title = 'Drag to resize rows';
-    splitter.addEventListener('mousedown', (e) => startRowResizeDrag(e, i));
-    grid.appendChild(splitter);
-  }
-  positionRowSplitters();
+function updateFocusButton(id) {
+  const btn = panes[id]?.element?.querySelector('[data-pane-action="focus"]');
+  if (!btn) return;
+  const on = sitesMode() === 'focus' && state.sitesFocus === id;
+  btn.textContent = on ? 'Show all' : 'Focus';
+  btn.setAttribute('aria-pressed', String(on));
 }
 
-function positionRowSplitters() {
-  const grid = document.getElementById('grid');
-  const cs = getComputedStyle(grid);
-  const gap = parseFloat(cs.rowGap) || 12;
-  const padTop = parseFloat(cs.paddingTop) || 0;
-  const heights = state.rowHeights || [];
-  const splitters = grid.querySelectorAll('.row-splitter');
-  splitters.forEach((s, i) => {
-    let top = padTop;
-    for (let j = 0; j <= i; j++) top += heights[j] || DEFAULT_ROW_HEIGHT;
-    top += i * gap;
-    s.style.top = `${top}px`;
-  });
-}
-
-function startRowResizeDrag(e, rowIdx) {
-  e.preventDefault();
-  const grid = document.getElementById('grid');
-  const splitter = e.currentTarget;
-  grid.classList.add('is-dragging');
-  splitter.classList.add('is-active');
-
-  const startY = e.clientY;
-  const startA = state.rowHeights[rowIdx];
-
-  function onMove(ev) {
-    const delta = ev.clientY - startY;
-    const newH = Math.max(MIN_ROW_HEIGHT, startA + delta);
-    for (let i = 0; i < state.rowHeights.length; i++) {
-      state.rowHeights[i] = newH;
-    }
-    applyGridTemplateRows();
-    positionRowSplitters();
-  }
-
-  function onUp() {
-    document.removeEventListener('mousemove', onMove);
-    document.removeEventListener('mouseup', onUp);
-    grid.classList.remove('is-dragging');
-    splitter.classList.remove('is-active');
-    saveState();
-  }
-
-  document.addEventListener('mousemove', onMove);
-  document.addEventListener('mouseup', onUp);
-}
-
-/* ---------- Pane swap via drag ---------- */
-
-function attachPaneSwapHandlers(pane, providerId) {
-  const title = pane.querySelector('.pane-title');
-  if (title) {
-    title.setAttribute('draggable', 'true');
-    title.addEventListener('dragstart', (e) => {
-      e.dataTransfer.setData('application/x-multai-pane', providerId);
-      e.dataTransfer.effectAllowed = 'move';
-      pane.classList.add('is-pane-dragging');
-      document.getElementById('grid').classList.add('is-dragging');
-    });
-    title.addEventListener('dragend', () => {
-      pane.classList.remove('is-pane-dragging');
-      document.getElementById('grid').classList.remove('is-dragging');
-      document.querySelectorAll('.pane.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
-    });
-  }
-
-  pane.addEventListener('dragover', (e) => {
-    if (!e.dataTransfer.types.includes('application/x-multai-pane')) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (!pane.classList.contains('is-pane-dragging')) {
-      pane.classList.add('is-drop-target');
-    }
-  });
-  pane.addEventListener('dragleave', (e) => {
-    if (e.relatedTarget && pane.contains(e.relatedTarget)) return;
-    pane.classList.remove('is-drop-target');
-  });
-  pane.addEventListener('drop', (e) => {
-    const srcId = e.dataTransfer.getData('application/x-multai-pane');
-    pane.classList.remove('is-drop-target');
-    if (!srcId || srcId === providerId) return;
-    e.preventDefault();
-    const srcIdx = state.crew.indexOf(srcId);
-    const dstIdx = state.crew.indexOf(providerId);
-    if (srcIdx === -1 || dstIdx === -1) return;
-    const next = state.crew.slice();
-    [next[srcIdx], next[dstIdx]] = [next[dstIdx], next[srcIdx]];
-    state.crew = next;
-    saveState();
-    renderGrid();
-  });
-}
+window.addEventListener('resize', () => requestAnimationFrame(() => {
+  layoutSites();
+  updateChipsOverflow();
+  rounds.forEach(layoutRound);
+  if (pastView) layoutRound(pastView);
+}));
 
 function createPane(provider) {
   const pane = document.createElement('div');
   pane.className = 'pane';
   pane.dataset.provider = provider.id;
+  const name = provider.label;
 
-  const label = escapeHtml(provider.label);
-  pane.innerHTML = `
-    <div class="pane-header">
-      <div class="pane-heading">
-        <span class="pane-title" title="Drag onto another pane to swap places">${label}</span>
-        <span class="pane-status" data-role="status" role="status">loading</span>
-      </div>
-      <div class="pane-actions" role="toolbar" aria-label="${label} actions">
-        <button type="button" class="pane-action" data-pane-action="new-chat" title="Start a new conversation in ${label}">New chat</button>
-        <button type="button" class="pane-action" data-pane-action="reload" title="Reload ${label}">Reload</button>
-        <button type="button" class="pane-action" data-pane-action="open-site" title="Open this ${label} chat in a new tab">Open</button>
-        <button type="button" class="pane-action" data-pane-action="focus" title="Show only ${label}">Focus</button>
-        <button type="button" class="pane-action" data-pane-action="quote" title="Quote the text selected in ${label} into the prompt">Quote</button>
-        <button type="button" class="pane-action" data-pane-action="judge" title="Ask ${label} to judge the other panes' latest replies">Judge</button>
-      </div>
-    </div>
-    <div class="pane-body">
-      <iframe
-        src="${provider.url}"
-        title="${label}"
-        allow="clipboard-read; clipboard-write"
-        referrerpolicy="no-referrer-when-downgrade"></iframe>
-      <div class="pane-fallback" data-role="fallback" hidden>
-        <strong>${label} is not answering.</strong>
-        <span>The page may still be loading, or the site refused to load inside a frame. You can open it in a normal tab; the prompt box keeps working for the other panes.</span>
-        <div class="pane-fallback-actions">
-          <button type="button" class="btn-ghost" data-pane-action="open-tab">Open in new tab</button>
-          <button type="button" class="btn-ghost" data-pane-action="retry">Retry</button>
-        </div>
-      </div>
-    </div>
-  `;
+  const head = document.createElement('div');
+  head.className = 'pane-header';
+  const title = document.createElement('span');
+  title.className = 'pane-title';
+  title.textContent = name;
+  const status = document.createElement('span');
+  status.className = 'pane-status';
+  status.dataset.role = 'status';
+  status.textContent = 'loading';
+  const actions = document.createElement('div');
+  actions.className = 'pane-actions';
+  actions.setAttribute('role', 'toolbar');
+  actions.setAttribute('aria-label', `${name} actions`);
+  const act = (key, text, titleText) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pane-action';
+    b.dataset.paneAction = key;
+    b.textContent = text;
+    b.title = titleText;
+    actions.appendChild(b);
+    return b;
+  };
+  act('new-chat', 'New chat', `Start a new conversation in ${name}`);
+  act('reload', 'Reload', `Reload ${name}`);
+  act('open-site', 'Open in tab', `Open this ${name} chat in a new tab`);
+  act('focus', 'Focus', `Show only ${name}`);
+  act('quote', 'Quote', `Quote the text selected in ${name} into the prompt`);
+  head.append(title, status, actions);
 
-  const on = (action, fn) => pane.querySelector(`[data-pane-action="${action}"]`).addEventListener('click', fn);
-  on('judge', () => judgePane(provider.id));
+  const body = document.createElement('div');
+  body.className = 'pane-body';
+  const iframe = document.createElement('iframe');
+  iframe.src = provider.url;
+  iframe.title = name;
+  iframe.allow = 'clipboard-read; clipboard-write';
+  iframe.referrerPolicy = 'no-referrer-when-downgrade';
+  const fallback = document.createElement('div');
+  fallback.className = 'pane-fallback';
+  fallback.hidden = true;
+  const strong = document.createElement('strong');
+  strong.textContent = `${name} is not answering.`;
+  const span = document.createElement('span');
+  span.textContent = 'The page may still be loading, or the site refused to load inside a frame. You can open it in a normal tab; the other models keep working.';
+  const fbActions = document.createElement('div');
+  fbActions.className = 'pane-fallback-actions';
+  for (const [key, text] of [['open-tab', 'Open in new tab'], ['retry', 'Retry']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn-ghost';
+    b.dataset.paneAction = key;
+    b.textContent = text;
+    fbActions.appendChild(b);
+  }
+  fallback.append(strong, span, fbActions);
+  body.append(iframe, fallback);
+  pane.append(head, body);
+
+  const on = (key, fn) => pane.querySelector(`[data-pane-action="${key}"]`).addEventListener('click', fn);
   on('quote', () => quoteFromPane(provider.id));
   on('open-site', () => openPaneInTab(provider.id));
   on('reload', () => reloadPane(provider.id));
@@ -492,35 +349,23 @@ function createPane(provider) {
   on('open-tab', () => openPaneInTab(provider.id));
   on('retry', () => reloadPane(provider.id));
 
-  const iframe = pane.querySelector('iframe');
-  const fallback = pane.querySelector('[data-role="fallback"]');
   panes[provider.id] = { iframe, origin: null, fallback, ready: false, state: null, element: pane };
 
-  if (provider.hasContentScript) {
-    // Every document load in the frame (first load, reload, or a full
-    // navigation inside the site) starts a new content script, so mark the
-    // pane as loading and wake it until it reports multai:ready.
-    iframe.addEventListener('load', () => {
-      const p = panes[provider.id];
-      if (!p) return;
-      p.ready = false;
-      updatePaneHeader(provider.id);
-      startReadyWatchdog(provider.id);
-      wakePane(provider.id);
-    });
+  iframe.addEventListener('load', () => {
+    const p = panes[provider.id];
+    if (!p) return;
+    p.ready = false;
+    updatePaneStatus(provider.id);
     startReadyWatchdog(provider.id);
-  } else {
-    iframe.addEventListener('load', () => setPaneStatus(provider.id, 'manual', 'is-ready', 'No automation for this site'), { once: true });
-  }
-
+    wakePane(provider.id);
+  });
+  startReadyWatchdog(provider.id);
   return pane;
 }
 
 function wakePane(providerId) {
   const pane = panes[providerId];
-  const provider = getProvider(providerId);
-  if (!pane || !pane.iframe || !provider) return;
-
+  if (!pane?.iframe) return;
   // The wake message carries no data, so it goes to any origin: a site may
   // redirect to a sibling host (meta.ai vs www.meta.ai). The reply's origin
   // is checked in the message router and then used for every later message.
@@ -529,7 +374,6 @@ function wakePane(providerId) {
     if (!cw) return;
     try { cw.postMessage({ type: MSG.WAKE }, '*'); } catch (_) {}
   };
-
   if (pane.wakeTimer) clearInterval(pane.wakeTimer);
   send();
   const started = Date.now();
@@ -547,163 +391,99 @@ function startReadyWatchdog(providerId) {
   const pane = panes[providerId];
   if (!pane) return;
   if (pane.watchdog) clearTimeout(pane.watchdog);
+  pane.noResponse = false;
   pane.watchdog = setTimeout(() => {
     if (!pane.ready && pane.fallback) {
+      pane.noResponse = true;
       pane.fallback.hidden = false;
       pane.iframe.style.opacity = '0.15';
-      setPaneStatus(providerId, 'no response', 'is-error',
-        'The page did not answer within 20 seconds. It may refuse to load in a frame, or it is still loading.');
+      updatePaneStatus(providerId);
     }
   }, 20000);
 }
 
-function setPaneStatus(providerId, text, cls, title) {
-  const statusEl = panes[providerId]?.element?.querySelector('[data-role="status"]');
-  if (!statusEl) return;
-  statusEl.textContent = text;
-  statusEl.className = 'pane-status' + (cls ? ' ' + cls : '');
-  statusEl.title = title || '';
+// One readiness word per model, used by the pane header and the chips.
+function readiness(id) {
+  const pane = panes[id];
+  if (!pane) return { key: 'off', word: 'off', title: 'Not selected' };
+  if (pane.noResponse) return { key: 'error', word: 'no response', title: 'The page did not answer within 20 seconds. Open Sites to retry, or open it in a tab.' };
+  if (!pane.ready) return { key: 'loading', word: 'loading', title: 'Waiting for the page to load' };
+  if (pane.state?.generating) return { key: 'busy', word: 'writing', title: 'The model is writing a reply' };
+  if (pane.state && pane.state.ready === false) return { key: 'signin', word: 'sign in', title: 'No chat input found. Sign in on the Sites view, or close a dialog that covers the input.' };
+  return { key: 'ready', word: 'ready', title: 'Ready for a prompt' };
 }
 
-function updatePaneHeader(providerId) {
-  const pane = panes[providerId];
-  if (!pane) return;
-  const paneState = pane.state;
-
-  if (!pane.ready) {
-    setPaneStatus(providerId, 'loading', '', 'Waiting for the page to load');
-  } else if (paneState?.generating) {
-    setPaneStatus(providerId, 'generating', 'is-generating', 'The model is writing a reply');
-  } else if (paneState?.ready) {
-    setPaneStatus(providerId, 'ready', 'is-ready', 'Ready for a prompt');
-  } else if (paneState) {
-    setPaneStatus(providerId, 'sign in?', 'is-warning',
-      'No chat input found on the page. Sign in inside this pane, or close a dialog that covers the input.');
-  } else {
-    setPaneStatus(providerId, 'connected', 'is-ready', 'The page answered; checking for the chat input');
+function updatePaneStatus(id) {
+  const el = panes[id]?.element?.querySelector('[data-role="status"]');
+  if (el) {
+    const r = readiness(id);
+    el.textContent = r.word;
+    el.title = r.title;
+    el.dataset.key = r.key;
   }
+  renderChip(id);
+  renderEmpty();
 }
 
-function renderBench() {
-  const el = document.getElementById('bench');
-  el.innerHTML = '';
-  const bench = PROVIDERS.filter(p => !state.crew.includes(p.id));
-  if (bench.length === 0) {
-    el.classList.remove('is-collapsed');
-    document.body.dataset.benchState = 'empty';
-    return;
+/* ---------- Composer chips ---------- */
+
+function renderChips() {
+  const box = document.getElementById('chips');
+  box.replaceChildren();
+  for (const p of PROVIDERS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip';
+    b.dataset.provider = p.id;
+    const dot = document.createElement('span');
+    dot.className = 'chip-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    name.textContent = p.label;
+    const word = document.createElement('span');
+    word.className = 'chip-state';
+    b.append(dot, name, word);
+    b.addEventListener('click', () => toggleCrew(p.id));
+    box.appendChild(b);
+    renderChip(p.id);
   }
-
-  const collapsed = !!state.benchCollapsed;
-  el.classList.toggle('is-collapsed', collapsed);
-  document.body.dataset.benchState = collapsed ? 'collapsed' : 'expanded';
-
-  const header = document.createElement('div');
-  header.className = 'bench-header';
-
-  const label = document.createElement('span');
-  label.className = 'bench-label';
-  label.textContent = 'Bench';
-  header.appendChild(label);
-
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.className = 'bench-toggle';
-  toggle.setAttribute('aria-label', collapsed ? 'Expand bench' : 'Collapse bench');
-  toggle.title = collapsed ? 'Expand bench' : 'Collapse bench';
-  toggle.textContent = collapsed ? '‹' : '›';
-  toggle.addEventListener('click', () => {
-    state.benchCollapsed = !state.benchCollapsed;
-    saveState();
-    renderBench();
-  });
-  header.appendChild(toggle);
-
-  el.appendChild(header);
-
-  for (const provider of bench) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'bench-item';
-    btn.textContent = provider.label;
-    btn.title = `Activate ${provider.label}`;
-    btn.addEventListener('click', () => toggleCrew(provider.id));
-    el.appendChild(btn);
-  }
+  updateChipsOverflow();
 }
 
-/* ---------- Actions ---------- */
+function updateChipsOverflow() {
+  const box = document.getElementById('chips');
+  box.classList.toggle('is-overflowing', box.scrollWidth > box.clientWidth + 1);
+  box.classList.toggle('is-at-end', box.scrollLeft + box.clientWidth >= box.scrollWidth - 2);
+}
+document.getElementById('chips').addEventListener('scroll', updateChipsOverflow, { passive: true });
+
+function renderChip(id) {
+  const b = document.querySelector(`#chips .chip[data-provider="${id}"]`);
+  if (!b) return;
+  const on = state.crew.includes(id);
+  const r = on ? readiness(id) : { key: 'off', word: '', title: 'Not asked. Click to ask this model too.' };
+  b.setAttribute('aria-pressed', String(on));
+  b.dataset.key = r.key;
+  b.querySelector('.chip-state').textContent = on && r.key !== 'ready' ? r.word : '';
+  b.title = on ? `${label(id)}: ${r.title}. Click to stop asking it.` : `${label(id)}: ${r.title}`;
+}
 
 function toggleCrew(id) {
-  state.focusReturn = null;
-  state.crew = state.crew.includes(id)
-    ? state.crew.filter(x => x !== id)
-    : [...state.crew, id];
+  state.crew = state.crew.includes(id) ? state.crew.filter(x => x !== id) : [...state.crew, id];
+  if (state.sitesFocus && !state.crew.includes(state.sitesFocus)) state.sitesFocus = null;
   saveState();
-  render();
+  ensurePanes();
+  renderChips();
+  layoutSites();
+  renderEmpty();
 }
 
-function toggleControls() {
-  state.controlsCollapsed = !state.controlsCollapsed;
-  saveState();
-  applyControlsCollapsed();
-}
-
-function applyControlsCollapsed() {
-  const controls = document.getElementById('controls');
-  if (controls) controls.classList.toggle('is-collapsed', !!state.controlsCollapsed);
-  const btn = document.getElementById('controls-toggle');
-  requestAnimationFrame(updateGridOffset);
-  if (btn) {
-    const shown = !state.controlsCollapsed;
-    btn.classList.toggle('is-active', shown);
-    btn.setAttribute('aria-pressed', String(shown));
-  }
-}
-
-function togglePrompt() {
-  state.promptCollapsed = !state.promptCollapsed;
-  saveState();
-  applyPromptCollapsed();
-}
-
-function applyPromptCollapsed() {
-  const area = document.getElementById('prompt-area');
-  if (area) area.classList.toggle('is-collapsed', !!state.promptCollapsed);
-  const btn = document.getElementById('prompt-toggle');
-  requestAnimationFrame(updateGridOffset);
-  if (btn) {
-    const shown = !state.promptCollapsed;
-    btn.classList.toggle('is-active', shown);
-    btn.setAttribute('aria-pressed', String(shown));
-  }
-}
-
-function setMaxPerRow(value) {
-  const n = clamp(Number(value) || 3, 1, 4);
-  if (state.maxPerRow === n) return;
-  state.maxPerRow = n;
-  saveState();
-  renderPerRow();
-  renderGrid();
-}
-
-async function newConversationAll() {
-  const crew = state.crew.slice();
-  if (crew.length === 0) {
-    showBanner('No active panes — activate a provider first.');
-    return;
-  }
-  await Promise.allSettled(crew.map(id => newChatOn(id)));
-  showBanner(`Started a new conversation in ${crew.length} pane${crew.length === 1 ? '' : 's'}.`);
-}
+/* ---------- Pane actions ---------- */
 
 async function getPaneCurrentUrl(providerId) {
   const pane = panes[providerId];
-  const provider = getProvider(providerId);
-  if (!pane?.ready || !pane.iframe?.contentWindow || !provider?.hasContentScript) {
-    return pane?.iframe?.src || '';
-  }
+  if (!pane?.ready || !pane.iframe?.contentWindow) return pane?.iframe?.src || '';
   try {
     const res = await ask(providerId, { type: MSG.GET_URL }, 2000);
     return res.url || pane.iframe.src || '';
@@ -716,53 +496,21 @@ async function reloadPaneTo(providerId, url) {
   const p = panes[providerId];
   if (!p) return;
   const currentUrl = await getPaneCurrentUrl(providerId);
-
   // Hash-only temporary chat toggles (Grok/Gemini) may not trigger a load
-  // event, and reloading can preserve the page's current non-temporary route.
+  // event, and reloading can keep the page's current non-temporary route.
   // Navigate the iframe window directly so the site sees the target URL.
   if (currentUrl && currentUrl.split('#')[0] === url.split('#')[0]) {
     p.ready = false;
     p.state = null;
     if (p.fallback) p.fallback.hidden = true;
     if (p.iframe) p.iframe.style.opacity = '';
-    updatePaneHeader(providerId);
-    if (getProvider(providerId)?.hasContentScript) startReadyWatchdog(providerId);
-    try {
-      p.iframe.contentWindow.location.replace(url);
-    } catch (_) {
-      p.iframe.src = url;
-    }
+    updatePaneStatus(providerId);
+    startReadyWatchdog(providerId);
+    try { p.iframe.contentWindow.location.replace(url); } catch (_) { p.iframe.src = url; }
     setTimeout(() => wakePane(providerId), 250);
     return;
   }
-
   reloadPane(providerId, url);
-}
-
-async function newTemporaryChatAll() {
-  const crew = state.crew.slice();
-  if (crew.length === 0) {
-    showBanner('No active panes — activate a provider first.');
-    return;
-  }
-  const supported = [];
-  const unsupported = [];
-  const tasks = [];
-  for (const id of crew) {
-    const provider = getProvider(id);
-    if (!provider) continue;
-    if (provider.temporaryUrl) {
-      tasks.push(reloadPaneTo(id, provider.temporaryUrl));
-      supported.push(provider.label);
-    } else {
-      unsupported.push(provider.label);
-    }
-  }
-  if (tasks.length) await Promise.allSettled(tasks);
-  const parts = [];
-  if (supported.length) parts.push(`Temporary chat: ${supported.join(', ')}`);
-  if (unsupported.length) parts.push(`Not supported: ${unsupported.join(', ')}`);
-  if (parts.length) showBanner(parts.join(' · '));
 }
 
 function reloadPane(providerId, newUrl) {
@@ -772,30 +520,9 @@ function reloadPane(providerId, newUrl) {
   p.state = null;
   if (p.fallback) p.fallback.hidden = true;
   if (p.iframe) p.iframe.style.opacity = '';
-  updatePaneHeader(providerId);
+  updatePaneStatus(providerId);
   p.iframe.src = newUrl || p.iframe.src;
-  const provider = getProvider(providerId);
-  if (provider?.hasContentScript) startReadyWatchdog(providerId);
-}
-
-// Focus shows a single pane; pressing Focus on that pane again brings back
-// the crew that was active before.
-function focusPane(providerId) {
-  if (isFocused(providerId)) {
-    const back = state.focusReturn.filter(id => getProvider(id));
-    state.crew = back.includes(providerId) ? back : [providerId, ...back];
-    state.focusReturn = null;
-  } else {
-    if (state.crew.length > 1) state.focusReturn = state.crew.slice();
-    state.crew = [providerId];
-  }
-  saveState();
-  render();
-}
-
-function isFocused(providerId) {
-  return state.crew.length === 1 && state.crew[0] === providerId
-    && Array.isArray(state.focusReturn) && state.focusReturn.length > 1;
+  startReadyWatchdog(providerId);
 }
 
 async function openPaneInTab(providerId) {
@@ -828,25 +555,89 @@ async function newChatOn(providerId) {
   }
 }
 
+// "Open the site" from an answer: show that pane alone in the Sites view.
+function openSite(providerId) {
+  if (!state.crew.includes(providerId)) toggleCrew(providerId);
+  state.sitesFocus = providerId;
+  setView('sites');
+  saveState();
+  layoutSites();
+  panes[providerId]?.element?.querySelector('.pane-title')?.scrollIntoView?.({ block: 'nearest' });
+  panes[providerId]?.element?.querySelector('[data-pane-action="focus"]')?.focus();
+}
+
+function stopAllReaders(note) {
+  for (const { ctl } of readers.values()) ctl.stop(note);
+  readers.clear();
+}
+
+async function newConversationAll() {
+  const crew = state.crew.slice();
+  stopAllReaders('Stopped reading: a new chat was started.');
+  rounds = [];
+  temporary = false;
+  closePast();
+  renderConversation();
+  renderTemporary();
+  if (!crew.length) { showBanner('No model is selected.'); return; }
+  await Promise.allSettled(crew.map(id => newChatOn(id)));
+  showBanner(`Started a new chat on ${crew.length} site${crew.length === 1 ? '' : 's'}.`);
+}
+
+async function newTemporaryChatAll() {
+  const crew = state.crew.slice();
+  if (!crew.length) { showBanner('No model is selected.'); return; }
+  stopAllReaders('Stopped reading: a temporary chat was started.');
+  rounds = [];
+  temporary = true;
+  closePast();
+  renderConversation();
+  renderTemporary();
+  const supported = [];
+  const unsupported = [];
+  const tasks = [];
+  for (const id of crew) {
+    const provider = getProvider(id);
+    if (provider?.temporaryUrl) {
+      tasks.push(reloadPaneTo(id, provider.temporaryUrl));
+      supported.push(provider.label);
+    } else if (provider) {
+      unsupported.push(provider.label);
+    }
+  }
+  if (tasks.length) await Promise.allSettled(tasks);
+  const parts = [];
+  if (supported.length) parts.push(`Temporary chat: ${supported.join(', ')}`);
+  if (unsupported.length) parts.push(`Not supported: ${unsupported.join(', ')}`);
+  showBanner(parts.join('. ') + '. Questions in this chat are not saved.', 6000);
+}
+
+function renderTemporary() {
+  document.getElementById('temp-flag').hidden = !temporary;
+}
+
 /* ---------- Attachments ---------- */
 
 function renderAttachments() {
   const el = document.getElementById('attachments');
-  el.innerHTML = '';
-  if (attachments.length === 0) { el.hidden = true; return; }
-  el.hidden = false;
+  el.replaceChildren();
+  el.hidden = attachments.length === 0;
   attachments.forEach((file, index) => {
     const chip = document.createElement('span');
     chip.className = 'attachment-chip';
-    chip.innerHTML = `
-      <span class="name">${escapeHtml(truncateName(file.name))}</span>
-      <span class="size">${formatSize(file.size)}</span>
-      <button type="button" class="remove" aria-label="Remove ${escapeHtml(file.name)}">×</button>
-    `;
-    chip.querySelector('.remove').addEventListener('click', () => {
-      attachments.splice(index, 1);
-      renderAttachments();
-    });
+    const n = document.createElement('span');
+    n.className = 'name';
+    n.textContent = truncateName(file.name);
+    const s = document.createElement('span');
+    s.className = 'size';
+    s.textContent = formatSize(file.size);
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'remove';
+    x.textContent = '×';
+    x.setAttribute('aria-label', `Remove ${file.name}`);
+    x.addEventListener('click', () => { attachments.splice(index, 1); renderAttachments(); });
+    chip.append(n, s, x);
     el.appendChild(chip);
   });
 }
@@ -855,7 +646,7 @@ function addFiles(list) {
   const add = [];
   for (const f of list) {
     if (f.size > MAX_ATTACHMENT_BYTES) {
-      showBanner(`${f.name} is ${formatSize(f.size)} — over the 32 MB per-file cap.`);
+      showBanner(`${f.name} is ${formatSize(f.size)}, over the 32 MB per-file cap.`);
       continue;
     }
     add.push(f);
@@ -866,433 +657,401 @@ function addFiles(list) {
   }
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+/* ---------- Answers view ---------- */
+
+function newId() {
+  return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/* ---------- Broadcast ---------- */
+const handlers = {
+  openSite,
+  copyAnswer: (a) => copyText(a.text, `${a.label} copied.`),
+  quoteAnswer: (a, selected) => quoteIntoPrompt(a.label, selected || a.text),
+  readAgain: (round, a, verdict) => readAgain(round, a, verdict),
+  copyRound: (round) => copyText(roundToMarkdown(round), 'Round copied as Markdown.'),
+  exportRound: (round) => downloadMarkdown(round),
+  openJudge: (round) => openJudge(round)
+};
 
-/* ---------- Overlays ---------- *
- * The library popup, judge picker and Compare drawer: one is open at a time,
- * Escape closes it, a click outside closes the two small popups, and focus
- * goes back to the control that opened it.
- */
-
-const OVERLAYS = ['judge-picker', 'library-popup', 'compare-drawer'];
-const overlayReturnFocus = new Map();
-
-function openOverlay(id) {
-  for (const other of OVERLAYS) if (other !== id) closeOverlay(other, false);
-  const el = document.getElementById(id);
-  if (el.hidden) overlayReturnFocus.set(id, document.activeElement);
-  el.hidden = false;
-  el.querySelector('input, button:not([disabled])')?.focus();
+function renderConversation() {
+  const box = document.getElementById('conversation');
+  box.replaceChildren(...rounds.map(r => r.el || buildRound(r, handlers)));
+  box.hidden = !!pastView;
+  requestAnimationFrame(() => rounds.forEach(layoutRound));
+  renderEmpty();
 }
 
-function closeOverlay(id, restoreFocus = true) {
-  const el = document.getElementById(id);
-  if (!el || el.hidden) return;
-  el.hidden = true;
-  if (id === 'judge-picker') pendingJudgeProviderId = null;
-  const back = overlayReturnFocus.get(id);
-  overlayReturnFocus.delete(id);
-  if (restoreFocus && back && document.contains(back)) back.focus();
-}
-
-function openOverlayId() {
-  return OVERLAYS.find(id => !document.getElementById(id).hidden) || null;
-}
-
-document.addEventListener('mousedown', (e) => {
-  const popups = [['library-popup', '#library-btn'], ['judge-picker', '[data-pane-action="judge"]']];
-  for (const [id, trigger] of popups) {
-    const el = document.getElementById(id);
-    if (el.hidden || el.contains(e.target) || e.target.closest?.(trigger)) continue;
-    closeOverlay(id, false);
-  }
-});
-
-/* ---------- Prompt library ---------- */
-
-function openLibrary() {
-  renderLibrary();
-  openOverlay('library-popup');
-}
-
-function closeLibrary(restoreFocus = true) {
-  closeOverlay('library-popup', restoreFocus);
-}
-
-function renderLibrary() {
-  const list = document.getElementById('library-list');
-  list.innerHTML = '';
-  if (library.length === 0) {
-    const empty = document.createElement('li');
-    empty.className = 'library-empty';
-    empty.textContent = 'No saved prompts yet. Type one above and click "Save current".';
-    list.appendChild(empty);
-    return;
-  }
-  for (const entry of library) {
+function renderEmpty() {
+  const empty = document.getElementById('empty');
+  const show = !rounds.length && !pastView;
+  empty.hidden = !show;
+  if (!show) return;
+  const anyReady = state.crew.some(id => readiness(id).key === 'ready');
+  document.getElementById('empty-none-ready').hidden = anyReady;
+  const recent = history.slice(0, 3);
+  const box = document.getElementById('empty-recent');
+  box.hidden = !recent.length;
+  const ul = document.getElementById('empty-recent-list');
+  ul.replaceChildren(...recent.map(rec => {
     const li = document.createElement('li');
-    li.className = 'library-item';
-    const preview = entry.text.length > 160 ? entry.text.slice(0, 160) + '…' : entry.text;
-    li.innerHTML = `
-      <div class="library-item-name">${escapeHtml(entry.name)}</div>
-      <div class="library-item-text">${escapeHtml(preview)}</div>
-      <div class="library-item-actions">
-        <button type="button" class="link" data-lib-action="insert">Insert</button>
-        <button type="button" class="link" data-lib-action="delete">Delete</button>
-      </div>
-    `;
-    li.querySelector('[data-lib-action="insert"]').addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      insertFromLibrary(entry);
-    });
-    li.querySelector('[data-lib-action="delete"]').addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      library = library.filter(x => x.id !== entry.id);
-      await saveLibrary();
-      renderLibrary();
-    });
-    li.addEventListener('click', () => insertFromLibrary(entry));
-    list.appendChild(li);
-  }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'link';
+    b.textContent = firstLine(rec.prompt);
+    b.addEventListener('click', () => openPast(rec.id));
+    const t = document.createElement('span');
+    t.className = 'muted';
+    t.textContent = ` ${new Date(rec.at).toLocaleDateString()}`;
+    li.append(b, t);
+    return li;
+  }));
 }
 
-function insertFromLibrary(entry) {
-  const el = document.getElementById('prompt');
-  el.value = entry.text;
-  closeLibrary(false);
-  el.focus();
+function makeAnswer(id, st, note = '') {
+  return { id, label: label(id), state: st, text: '', markdown: false, ms: 0, note, updates: 0 };
 }
 
-async function saveCurrentPromptToLibrary() {
-  const text = document.getElementById('prompt').value.trim();
-  if (!text) { showBanner('Prompt is empty — nothing to save.'); return; }
-  const name = window.prompt('Name this prompt:', text.slice(0, 40));
-  if (!name) return;
-  library = [{ id: Date.now().toString(36), name: name.trim(), text }, ...library];
-  await saveLibrary();
-  renderLibrary();
-  showBanner(`Saved "${name.trim()}" to library.`);
-}
-
-
-/* ---------- Compare drawer ---------- */
-
-async function openCompare() {
-  openOverlay('compare-drawer');
-  await refreshCompare();
-}
-
-function closeCompare() {
-  closeOverlay('compare-drawer');
-}
-
-async function refreshCompare() {
-  const body = document.getElementById('compare-body');
-  body.innerHTML = '<div class="compare-loading">Reading responses from each pane…</div>';
-
-  const ready = state.crew.filter(id => getProvider(id) && panes[id]?.ready);
-  if (ready.length === 0) {
-    body.innerHTML = '<div class="compare-empty">No ready panes to compare. Wait for panes to load, then send a prompt.</div>';
-    return;
-  }
-
-  const results = await Promise.allSettled(
-    ready.map(async id => {
-      const provider = getProvider(id);
-      const pane = panes[id];
-      const res = await ask(id, { type: MSG.READ_LAST }, 6000);
-      return { id, text: res.text || '', html: res.html || '' };
-    })
-  );
-
-  body.innerHTML = '';
-  results.forEach((r, i) => {
-    const id = ready[i];
-    const provider = getProvider(id);
-    const col = document.createElement('div');
-    col.className = 'compare-column';
-    const label = provider.label;
-    const text = r.status === 'fulfilled' ? (r.value.text || '') : '';
-    const error = r.status === 'rejected' ? String(r.reason?.message || r.reason) : null;
-    col.innerHTML = `
-      <div class="compare-col-header">
-        <span class="compare-col-name">${escapeHtml(label)}</span>
-        <button type="button" class="link" data-compare-action="copy" ${error || !text ? 'disabled' : ''}>Copy</button>
-      </div>
-      ${error
-        ? `<div class="compare-col-error">Could not read the reply: ${escapeHtml(friendlyError(r.reason))}</div>`
-        : `<div class="compare-col-text"></div>`}
-    `;
-    if (!error) {
-      col.querySelector('.compare-col-text').textContent = text || 'No reply found on the page.';
-      if (!text) col.querySelector('.compare-col-text').classList.add('is-empty');
-    }
-    col.querySelector('[data-compare-action="copy"]').addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(text);
-        showBanner(`${label} copied.`);
-      } catch (_) {
-        showBanner('Copy failed — browser blocked clipboard access.');
-      }
-    });
-    body.appendChild(col);
+// Start reading one model's answer into `a`.
+function startReader(round, a, baseline, prompt, sentAt) {
+  const old = readers.get(a.id);
+  if (old) old.ctl.stop('Stopped reading: a new question was sent to this model.');
+  const ctl = readAnswer({
+    ask, id: a.id, baseline, prompt, sentAt,
+    update: (patch) => { Object.assign(a, patch); paintAnswer(a); }
+  });
+  const entry = { round, answer: a, ctl };
+  readers.set(a.id, entry);
+  ctl.done.then(() => {
+    if (readers.get(a.id) === entry) readers.delete(a.id);
+    probePane(a.id);
+    maybeSave(round);
   });
 }
 
-function exportCompareMarkdown() {
-  const cols = document.querySelectorAll('#compare-body .compare-column');
-  if (cols.length === 0) { showBanner('Nothing to export yet.'); return; }
-  const promptText = document.getElementById('prompt').value.trim() || lastSentPrompt;
-  const now = new Date();
-  let md = `# MultAI comparison — ${now.toLocaleString()}\n\n`;
-  if (promptText) md += `## Prompt\n\n${promptText}\n\n`;
-  for (const col of cols) {
-    const name = col.querySelector('.compare-col-name')?.textContent || 'Pane';
-    const text = col.querySelector('.compare-col-text')?.textContent
-              || col.querySelector('.compare-col-error')?.textContent
-              || '';
-    md += `## ${name}\n\n${text}\n\n---\n\n`;
-  }
-  const blob = new Blob([md], { type: 'text/markdown' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `multai-compare-${now.toISOString().slice(0, 19).replace(/[:T]/g, '-')}.md`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-/* ---------- Cross-pane quote ---------- */
-
-async function quoteFromPane(providerId) {
-  const pane = panes[providerId];
-  const provider = getProvider(providerId);
-  if (!provider) return;
-  if (!pane?.ready) { showBanner(`${provider.label} isn't ready yet.`); return; }
+async function maybeSave(round) {
+  if (round.temporary || round.past) return;
+  const all = [...round.answers, ...(round.verdicts || [])];
+  if (!all.every(x => isTerminal(x.state))) return;
   try {
-    const res = await ask(providerId, { type: MSG.READ_SELECTION }, 3000);
-    const text = (res.text || '').trim();
-    if (!text) { showBanner(`Nothing selected in ${provider.label}.`); return; }
-    const label = provider.label;
-    const promptEl = document.getElementById('prompt');
-    const prefix = promptEl.value.trim() ? promptEl.value.trimEnd() + '\n\n' : '';
-    const quoted = text.split('\n').map(l => `> ${l}`).join('\n');
-    promptEl.value = `${prefix}${label} said:\n${quoted}\n\n`;
-    promptEl.focus();
-    promptEl.scrollTop = promptEl.scrollHeight;
+    await saveRound(round);
   } catch (err) {
-    showBanner(`Quote failed for ${provider.label}: ${err.message || err}`);
+    console.warn('[multai] could not save the round', err);
   }
 }
 
-/* ---------- Judge ---------- */
-
-let isJudging = false;
-let pendingJudgeProviderId = null;
-
-function judgePane(providerId) {
-  if (isJudging || isBroadcasting) {
-    showBanner('Wait until the current send or judgement has finished.');
-    return;
-  }
-  const provider = getProvider(providerId);
-  const targetPane = panes[providerId];
-  if (!provider || !targetPane?.ready) {
-    showBanner(`${provider?.label || 'Pane'} isn't ready yet.`);
-    return;
-  }
-
-  const others = state.crew.filter(id => id !== providerId && panes[id]?.ready && getProvider(id));
-  if (others.length === 0) {
-    showBanner('Need at least one other ready pane to judge.');
-    return;
-  }
-
-  pendingJudgeProviderId = providerId;
-  const list = document.getElementById('judge-picker-list');
-  list.innerHTML = others.map(id => {
-    const p = getProvider(id);
-    return `<li>
-      <label class="judge-picker-item">
-        <input type="checkbox" value="${id}" checked>
-        <span>${escapeHtml(p.label)}</span>
-      </label>
-    </li>`;
-  }).join('');
-  document.getElementById('judge-picker-title').textContent = `Ask ${provider.label} to judge`;
-  openOverlay('judge-picker');
-}
-
-function closeJudgePicker(restoreFocus = true) {
-  closeOverlay('judge-picker', restoreFocus);
-  pendingJudgeProviderId = null;
-}
-
-function toggleAllJudgePicker() {
-  const boxes = document.querySelectorAll('#judge-picker-list input[type="checkbox"]');
-  const allChecked = Array.from(boxes).every(cb => cb.checked);
-  boxes.forEach(cb => { cb.checked = !allChecked; });
-}
-
-async function confirmJudge() {
-  const providerId = pendingJudgeProviderId;
-  if (!providerId) return;
-  const selected = Array.from(document.querySelectorAll('#judge-picker-list input[type="checkbox"]:checked'))
-    .map(cb => cb.value);
-
-  closeJudgePicker();
-
-  if (selected.length === 0) {
-    showBanner('Select at least one model to judge.');
-    return;
-  }
-
-  const provider = getProvider(providerId);
-  const targetPane = panes[providerId];
-  if (!provider || !targetPane?.ready) {
-    showBanner(`${provider?.label || 'The judge pane'} is no longer ready.`);
-    return;
-  }
-
-  isJudging = true;
-  const judgeBtn = document.querySelector(`.pane[data-provider="${providerId}"] [data-pane-action="judge"]`);
-  if (judgeBtn) { judgeBtn.textContent = 'Judging…'; judgeBtn.disabled = true; }
-
-  const results = await Promise.allSettled(
-    selected.map(async id => {
-      const p = getProvider(id);
-      const pane = panes[id];
-      const res = await ask(id, { type: MSG.READ_LAST }, 6000);
-      return { id, label: p.label, text: (res.text || '').trim() };
-    })
-  );
-
-  const responses = results
-    .filter(r => r.status === 'fulfilled' && r.value.text)
-    .map(r => r.value);
-
-  if (responses.length === 0) {
-    showBanner('Could not read any responses from the selected panes.');
-    isJudging = false;
-    if (judgeBtn) { judgeBtn.textContent = 'Judge'; judgeBtn.disabled = false; }
-    return;
-  }
-
-  const sections = responses.map(r => `--- ${r.label} ---\n${r.text}`).join('\n\n');
-  const prompt =
-    'Given the following responses from different AI models, analyze them and determine ' +
-    'which response is the most correct and comprehensive. Explain your reasoning.\n\n' +
-    sections +
-    '\n\nBased on the above, what do you think is the most correct response? Please provide your analysis.';
-
+async function readAgain(round, a) {
+  if (readers.has(a.id)) return;
+  if (!panes[a.id]?.ready) { showBanner(`${a.label} is not loaded. Open the site to check it.`); return; }
   try {
-    targetPane.iframe.focus();
-    await ask(providerId, {
-      type: MSG.BROADCAST,
-      payload: { prompt, files: [], skipSubmit: true }
-    }, 45000);
-    showBanner(`${provider.label} has the judge prompt loaded — review and send when ready.`);
+    const r = await ask(a.id, { type: MSG.READ_LAST }, 6000);
+    const text = String(r.text || '').trim();
+    if (!text) { showBanner(`No answer found on the ${a.label} page.`); return; }
+    Object.assign(a, { text, markdown: false, state: 'finished', note: 'Read again from the page; it may be a different reply if the site has moved on.' });
+    paintAnswer(a);
+    maybeSave(round);
   } catch (err) {
-    showBanner(`Judge failed for ${provider.label}: ${err.message || err}`);
+    showBanner(`Could not read ${a.label}: ${friendlyError(err)}`);
   }
-
-  isJudging = false;
-  if (judgeBtn) { judgeBtn.textContent = 'Judge'; judgeBtn.disabled = false; }
-  probePane(providerId);
 }
 
-document.getElementById('judge-picker-close').addEventListener('click', closeJudgePicker);
-document.getElementById('judge-picker-toggle-all').addEventListener('click', toggleAllJudgePicker);
-document.getElementById('judge-picker-confirm').addEventListener('click', confirmJudge);
+/* ---------- Send ---------- */
 
-let isBroadcasting = false;
+let isSending = false;
 
-async function broadcast() {
-  if (isBroadcasting) return;
+function signedOut(id) {
+  return panes[id]?.state && panes[id].state.ready === false;
+}
+
+async function send() {
+  if (isSending) return;
   const promptEl = document.getElementById('prompt');
   const sendBtn = document.getElementById('send');
   const prompt = promptEl.value.trim();
   if (!prompt && attachments.length === 0) return;
 
-  // A pane whose last probe found no chat input (usually signed out) would
-  // only time out, so it is skipped and named in the banner.
   const active = state.crew.filter(id => getProvider(id));
-  const signedOut = id => panes[id]?.state && panes[id].state.ready === false;
+  if (!active.length) { showBanner('No model is selected. Turn one on with the chips below the text box.', 6000); return; }
   const ready = active.filter(id => panes[id]?.ready && !signedOut(id));
-  const pending = active.filter(id => !panes[id]?.ready);
-  const skipped = active.filter(id => panes[id]?.ready && signedOut(id));
-
-  isBroadcasting = true;
-  sendBtn.classList.add('is-sending');
-  sendBtn.disabled = true;
-  sendBtn.textContent = 'Sending…';
-  const restore = () => {
-    isBroadcasting = false;
-    sendBtn.classList.remove('is-sending');
-    sendBtn.disabled = false;
-    sendBtn.textContent = 'Send';
-  };
-
-  const names = ids => ids.map(id => getProvider(id).label).join(', ');
-  const notes = [];
-  if (pending.length) notes.push(`${names(pending)} not loaded yet`);
-  if (skipped.length) notes.push(`${names(skipped)} not signed in`);
-
-  if (ready.length === 0) {
-    showBanner(`No pane can take the prompt: ${notes.join('; ') || 'no active panes'}.`, 6000);
-    restore();
+  if (!ready.length) {
+    showBanner('No selected site can take the prompt yet. Open Sites to sign in or wait for them to load.', 6000);
     return;
   }
-  if (notes.length) showBanner(`Sending to ${ready.length}; skipped: ${notes.join('; ')}.`, 4500);
 
-  // Snapshot the prompt and attachments: the user may start typing the next
-  // prompt while the panes are still working on this one.
+  isSending = true;
+  sendBtn.disabled = true;
+  sendBtn.textContent = 'Sending';
   const rawPrompt = promptEl.value;
   const files = attachments.slice();
-  // Attaching files makes some sites wait for an upload before Send enables.
   const timeoutMs = files.length ? 120000 : 45000;
 
+  // The round is drawn before anything is sent; a problem in the Answers
+  // code must never stop the prompt from reaching the sites.
+  let round = null;
+  try {
+    if (pastView) closePast();
+    round = {
+      id: newId(), at: Date.now(), prompt, files: files.map(f => f.name), temporary,
+      answers: active.map(id => {
+        if (ready.includes(id)) return makeAnswer(id, 'waiting');
+        if (signedOut(id)) return makeAnswer(id, 'signin', `${label(id)} is not signed in. Sign in on the site, then ask again.`);
+        return makeAnswer(id, 'failed', `${label(id)} has not loaded, so the prompt was not sent there.`);
+      }),
+      verdicts: []
+    };
+    rounds.push(round);
+    document.getElementById('conversation').appendChild(buildRound(round, handlers));
+    renderEmpty();
+    requestAnimationFrame(() => {
+      layoutRound(round);
+      if (state.view === 'answers') round.el.scrollIntoView({ block: 'start', behavior: 'auto' });
+    });
+  } catch (err) {
+    console.warn('[multai] could not draw the round', err);
+    round = null;
+  }
+
+  const baselines = await Promise.all(ready.map(id => takeBaseline(ask, id)));
+  const sentAt = Date.now();
   const results = await Promise.allSettled(
     ready.map(id => ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs))
   );
 
-  const failures = results
-    .map((r, i) => ({ r, id: ready[i] }))
-    .filter(x => x.r.status === 'rejected')
-    .map(x => `${getProvider(x.id).label}: ${friendlyError(x.r.reason)}`);
+  const failures = [];
+  results.forEach((r, i) => {
+    const id = ready[i];
+    const a = round?.answers.find(x => x.id === id);
+    if (r.status === 'rejected') {
+      failures.push(`${label(id)}: ${friendlyError(r.reason)}`);
+      if (a) { Object.assign(a, { state: 'failed', note: `Not sent: ${friendlyError(r.reason)}.` }); paintAnswer(a); }
+      return;
+    }
+    if (!a) return;
+    try {
+      if (!baselines[i].ok) {
+        Object.assign(a, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${label(id)} page; read it on the site.` });
+        paintAnswer(a);
+      } else {
+        startReader(round, a, baselines[i], prompt, sentAt);
+      }
+    } catch (err) {
+      console.warn('[multai] reader failed to start', id, err);
+    }
+  });
+  if (round) maybeSave(round);
 
   if (failures.length) {
-    showBanner(`Not sent to ${failures.join(' · ')}. Your prompt is still in the box.`, 8000);
+    showBanner(`Not sent to ${failures.join('; ')}. Your prompt is still in the box.`, 8000);
   } else {
-    lastSentPrompt = prompt;
-    if (promptEl.value === rawPrompt) promptEl.value = '';
+    if (promptEl.value === rawPrompt) { promptEl.value = ''; autoGrow(); }
     attachments = attachments.filter(f => !files.includes(f));
     renderAttachments();
   }
-
   for (const id of ready) {
     probePane(id);
-    // Some sites show their stop button a moment after the click.
     setTimeout(() => probePane(id), 1500);
   }
-  restore();
+  isSending = false;
+  sendBtn.disabled = false;
+  sendBtn.textContent = 'Send';
 }
 
 function friendlyError(err) {
   const msg = String(err?.message || err || 'unknown error');
   if (msg.startsWith('timeout')) return 'no answer from the page (still loading, or signed out?)';
   if (msg === 'prompt input not found') return 'could not find the chat input (signed out?)';
-  if (msg === 'pane not loaded') return 'the pane is not loaded';
+  if (msg === 'pane not loaded') return 'the page is not loaded';
   return msg;
 }
+
+/* ---------- Judge ---------- */
+
+let judgeRound = null;
+
+function openJudge(round) {
+  if (judgeRound && judgeRound !== round) closeJudgeEditor(judgeRound);
+  judgeRound = round;
+  const models = state.crew.map(id => ({
+    id, label: label(id),
+    ready: panes[id]?.ready && !signedOut(id) && !readers.has(id)
+  }));
+  openJudgeEditor(round, models, (choice) => sendJudge(round, choice), () => {
+    closeJudgeEditor(round);
+    judgeRound = null;
+    round.el.querySelector('[data-act="judge"]')?.focus();
+  });
+}
+
+async function sendJudge(round, { judge, ids, prompt }) {
+  if (readers.has(judge)) { showBanner(`${label(judge)} is still writing. Wait until it has finished.`); return; }
+  closeJudgeEditor(round);
+  judgeRound = null;
+  const v = { ...makeAnswer(judge, 'waiting'), judged: ids };
+  round.verdicts.push(v);
+  addVerdict(round, v, handlers);
+  v.el.scrollIntoView({ block: 'nearest' });
+  const baseline = await takeBaseline(ask, judge);
+  const sentAt = Date.now();
+  try {
+    await ask(judge, { type: MSG.BROADCAST, payload: { prompt, files: [] } }, 45000);
+  } catch (err) {
+    Object.assign(v, { state: 'failed', note: `Not sent: ${friendlyError(err)}.` });
+    paintAnswer(v);
+    return;
+  }
+  if (!baseline.ok) {
+    Object.assign(v, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${label(judge)} page; read the verdict on the site.` });
+    paintAnswer(v);
+    maybeSave(round);
+    return;
+  }
+  startReader(round, v, baseline, prompt, sentAt);
+  probePane(judge);
+}
+
+/* ---------- Past questions ---------- */
+
+async function refreshHistory() {
+  try { history = await loadHistory(); } catch (_) { history = []; }
+  history.sort((a, b) => b.at - a.at);
+  renderHistoryList();
+  renderEmpty();
+}
+
+function renderHistoryList() {
+  const panel = document.getElementById('history-panel');
+  if (panel.hidden) return;
+  const q = document.getElementById('history-search').value;
+  const list = document.getElementById('history-list');
+  const found = history.filter(r => matches(r, q));
+  list.replaceChildren(...found.map(rec => {
+    const li = document.createElement('li');
+    li.className = 'history-item';
+    li.dataset.id = rec.id;
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'history-open';
+    const t = document.createElement('span');
+    t.className = 'history-prompt';
+    t.textContent = firstLine(rec.prompt, 120);
+    const m = document.createElement('span');
+    m.className = 'history-meta';
+    m.textContent = `${new Date(rec.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, ${rec.answers.map(a => a.label).join(', ')}`;
+    open.append(t, m);
+    open.addEventListener('click', () => openPast(rec.id));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'link history-delete';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete: ${firstLine(rec.prompt, 60)}`);
+    del.addEventListener('click', async () => {
+      await deleteRound(rec.id);
+      if (pastView?.id === rec.id) closePast();
+      await refreshHistory();
+      document.getElementById('history-search').focus();
+    });
+    li.append(open, del);
+    return li;
+  }));
+  const foot = document.getElementById('history-foot');
+  foot.textContent = !history.length
+    ? 'No past questions yet. Finished rounds are kept here, except those asked in a temporary chat.'
+    : q.trim() ? `${found.length} of ${history.length} match.` : `${history.length} kept on this computer (the newest ${MAX_ROUNDS} at most).`;
+}
+
+function toggleHistory(open) {
+  const panel = document.getElementById('history-panel');
+  const btn = document.getElementById('history-btn');
+  const next = open ?? panel.hidden;
+  panel.hidden = !next;
+  btn.setAttribute('aria-expanded', String(next));
+  if (next) {
+    if (state.view !== 'answers') setView('answers');
+    refreshHistory().then(() => document.getElementById('history-search').focus());
+  } else if (panel.contains(document.activeElement)) {
+    btn.focus();
+  }
+}
+
+function openPast(id) {
+  const rec = history.find(r => r.id === id);
+  if (!rec) return;
+  if (state.view !== 'answers') setView('answers');
+  toggleHistory(false);
+  pastView = { ...rec, past: true, answers: rec.answers.map(a => ({ ...a })), verdicts: (rec.verdicts || []).map(v => ({ ...v })) };
+  const answersEl = document.getElementById('answers');
+  answersEl.querySelector('.past-round')?.remove();
+  const el = buildRound(pastView, handlers);
+  el.classList.add('past-round');
+  answersEl.appendChild(el);
+  document.getElementById('past-bar').hidden = false;
+  document.getElementById('past-label').textContent = `Past question, ${new Date(rec.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+  document.getElementById('conversation').hidden = true;
+  renderEmpty();
+  answersEl.scrollTop = 0;
+  requestAnimationFrame(() => layoutRound(pastView));
+  document.getElementById('past-back').focus();
+}
+
+function closePast() {
+  if (!pastView) return;
+  pastView = null;
+  document.querySelector('#answers .past-round')?.remove();
+  document.getElementById('past-bar').hidden = true;
+  document.getElementById('conversation').hidden = false;
+  renderEmpty();
+  requestAnimationFrame(() => rounds.forEach(layoutRound));
+}
+
+/* ---------- Copy, export, quote ---------- */
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showBanner(done);
+  } catch (_) {
+    showBanner('Copy failed: the browser blocked clipboard access.');
+  }
+}
+
+function downloadMarkdown(round) {
+  const md = roundToMarkdown(round);
+  const blob = new Blob([md], { type: 'text/markdown' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `multai-${new Date(round.at).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function quoteIntoPrompt(who, text) {
+  text = String(text || '').trim();
+  if (!text) return;
+  const promptEl = document.getElementById('prompt');
+  const prefix = promptEl.value.trim() ? promptEl.value.trimEnd() + '\n\n' : '';
+  const quoted = text.split('\n').map(l => `> ${l}`).join('\n');
+  promptEl.value = `${prefix}${who} said:\n${quoted}\n\n`;
+  autoGrow();
+  promptEl.focus();
+  promptEl.setSelectionRange(promptEl.value.length, promptEl.value.length);
+}
+
+async function quoteFromPane(providerId) {
+  const pane = panes[providerId];
+  if (!pane?.ready) { showBanner(`${label(providerId)} is not ready yet.`); return; }
+  try {
+    const res = await ask(providerId, { type: MSG.READ_SELECTION }, 3000);
+    const text = (res.text || '').trim();
+    if (!text) { showBanner(`Nothing selected in ${label(providerId)}.`); return; }
+    quoteIntoPrompt(label(providerId), text);
+  } catch (err) {
+    showBanner(`Quote failed for ${label(providerId)}: ${err.message || err}`);
+  }
+}
+
+/* ---------- Probing ---------- */
 
 async function probePane(providerId) {
   const pane = panes[providerId];
@@ -1301,7 +1060,7 @@ async function probePane(providerId) {
   try {
     const res = await ask(providerId, { type: MSG.PROBE }, 5000);
     pane.state = res.state || null;
-    updatePaneHeader(providerId);
+    updatePaneStatus(providerId);
   } catch (err) {
     console.warn('[multai] probe failed for', providerId, err?.message || err);
   } finally {
@@ -1309,12 +1068,14 @@ async function probePane(providerId) {
   }
 }
 
-// Keep pane status current: re-probe panes that are generating or that had
-// no chat input (signed out), so the header changes when that resolves.
+// Re-probe sites that are writing or have no chat input (signed out), so
+// their chips change when that resolves. Sites being read are probed by the
+// reader itself.
 setInterval(() => {
   if (document.hidden) return;
   for (const id of state.crew) {
     const pane = panes[id];
+    if (readers.has(id)) continue;
     if (pane?.ready && (!pane.state || pane.state.generating || !pane.state.ready)) probePane(id);
   }
 }, 4000);
@@ -1338,7 +1099,6 @@ window.addEventListener('message', (e) => {
   const data = e.data;
   if (!data || typeof data !== 'object') return;
   if (typeof data.type !== 'string' || !data.type.startsWith('multai:')) return;
-
   // Identify the pane by the window that sent the message, never by a
   // provider name inside the message.
   let providerId = null;
@@ -1346,52 +1106,123 @@ window.addEventListener('message', (e) => {
     if (e.source && e.source === pane.iframe?.contentWindow) { providerId = id; break; }
   }
   if (!providerId) return;
-
   const provider = getProvider(providerId);
-  if (!provider) return;
-  if (!originMatchesProvider(e.origin, provider)) {
-    console.debug('[multai] origin outside provider domain — ignoring', providerId, e.origin);
-    return;
-  }
-
-  onPaneMessage(providerId, data, e.origin);
-});
-
-function onPaneMessage(providerId, data, origin) {
-  if (!data || typeof data !== 'object') return;
+  if (!provider || !originMatchesProvider(e.origin, provider)) return;
   if (data.type === MSG.READY) {
     const pane = panes[providerId];
-    if (!pane) return;
     pane.ready = true;
-    pane.origin = origin;
+    pane.origin = e.origin;
+    pane.noResponse = false;
     if (pane.watchdog) { clearTimeout(pane.watchdog); pane.watchdog = null; }
     if (pane.fallback) pane.fallback.hidden = true;
     if (pane.iframe) pane.iframe.style.opacity = '';
-    updatePaneHeader(providerId);
+    updatePaneStatus(providerId);
     setTimeout(() => probePane(providerId), 600);
+  }
+});
+
+/* ---------- Prompt library ---------- */
+
+function openLibrary() {
+  renderLibrary();
+  const el = document.getElementById('library-popup');
+  el.hidden = false;
+  document.getElementById('library-btn').setAttribute('aria-expanded', 'true');
+  el.querySelector('button')?.focus();
+}
+
+function closeLibrary(restoreFocus = true) {
+  const el = document.getElementById('library-popup');
+  if (el.hidden) return;
+  el.hidden = true;
+  document.getElementById('library-btn').setAttribute('aria-expanded', 'false');
+  if (restoreFocus) document.getElementById('library-btn').focus();
+}
+
+function renderLibrary() {
+  const list = document.getElementById('library-list');
+  list.replaceChildren();
+  if (!library.length) {
+    const empty = document.createElement('li');
+    empty.className = 'library-empty';
+    empty.textContent = 'No saved prompts yet. Type one and click "Save current".';
+    list.appendChild(empty);
+    return;
+  }
+  for (const entry of library) {
+    const li = document.createElement('li');
+    li.className = 'library-item';
+    const ins = document.createElement('button');
+    ins.type = 'button';
+    ins.className = 'library-insert';
+    const n = document.createElement('span');
+    n.className = 'library-item-name';
+    n.textContent = entry.name;
+    const t = document.createElement('span');
+    t.className = 'library-item-text';
+    t.textContent = entry.text.length > 160 ? entry.text.slice(0, 160) + '…' : entry.text;
+    ins.append(n, t);
+    ins.addEventListener('click', () => insertFromLibrary(entry));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'link';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete saved prompt ${entry.name}`);
+    del.addEventListener('click', async () => {
+      library = library.filter(x => x.id !== entry.id);
+      await saveLibrary();
+      renderLibrary();
+    });
+    li.append(ins, del);
+    list.appendChild(li);
   }
 }
 
-/* ---------- Event wiring ---------- */
+function insertFromLibrary(entry) {
+  const el = document.getElementById('prompt');
+  el.value = entry.text;
+  autoGrow();
+  closeLibrary(false);
+  el.focus();
+}
 
-document.getElementById('send').addEventListener('click', broadcast);
+async function saveCurrentPromptToLibrary() {
+  const text = document.getElementById('prompt').value.trim();
+  if (!text) { showBanner('The text box is empty; nothing to save.'); return; }
+  const name = window.prompt('Name this prompt:', text.slice(0, 40));
+  if (!name) return;
+  library = [{ id: Date.now().toString(36), name: name.trim(), text }, ...library];
+  await saveLibrary();
+  renderLibrary();
+  showBanner(`Saved "${name.trim()}".`);
+}
+
+document.addEventListener('mousedown', (e) => {
+  const lib = document.getElementById('library-popup');
+  if (!lib.hidden && !lib.contains(e.target) && !e.target.closest?.('#library-btn')) closeLibrary(false);
+});
+
+/* ---------- Composer ---------- */
 
 const promptEl = document.getElementById('prompt');
+
+function autoGrow() {
+  promptEl.style.height = 'auto';
+  const max = Math.max(80, Math.round(window.innerHeight * 0.35));
+  promptEl.style.height = `${Math.min(promptEl.scrollHeight + 2, max)}px`;
+  promptEl.style.overflowY = promptEl.scrollHeight + 2 > max ? 'auto' : 'hidden';
+}
+promptEl.addEventListener('input', autoGrow);
+
 // Cmd/Ctrl+Enter sends; Enter and Shift+Enter add a line. Never send while
-// an input method (IME) is composing text, e.g. Chinese or Japanese input.
+// an input method (IME) is composing text.
 promptEl.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault();
-    broadcast();
+    send();
   }
 });
-
-const MOD = IS_MAC ? 'Cmd' : 'Ctrl';
-document.getElementById('send-hint').textContent = `${MOD}+Enter to send`;
-for (const el of document.querySelectorAll('[data-shortcut]')) {
-  el.title = `${el.title} (${MOD}+${el.dataset.shortcut})`;
-}
 
 promptEl.addEventListener('paste', (e) => {
   const items = e.clipboardData?.items;
@@ -1409,114 +1240,124 @@ promptEl.addEventListener('paste', (e) => {
   }
 });
 
-const promptArea = document.getElementById('prompt-area');
-// The prompt box can grow (attachments, manual resize); re-measure the space
-// above the grid when it does.
-new ResizeObserver(() => requestAnimationFrame(updateGridOffset)).observe(promptArea);
-promptArea.addEventListener('dragenter', (e) => {
+const composer = document.getElementById('composer-inner');
+composer.addEventListener('dragenter', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
-  promptArea.classList.add('is-dragging');
+  composer.classList.add('is-dragging');
 });
-promptArea.addEventListener('dragover', (e) => {
-  if (!e.dataTransfer?.types?.includes('Files')) return;
-  e.preventDefault();
+composer.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
 });
-promptArea.addEventListener('dragleave', (e) => {
-  if (e.relatedTarget && promptArea.contains(e.relatedTarget)) return;
-  promptArea.classList.remove('is-dragging');
+composer.addEventListener('dragleave', (e) => {
+  if (e.relatedTarget && composer.contains(e.relatedTarget)) return;
+  composer.classList.remove('is-dragging');
 });
-promptArea.addEventListener('drop', (e) => {
+composer.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.files?.length) return;
   e.preventDefault();
-  promptArea.classList.remove('is-dragging');
+  composer.classList.remove('is-dragging');
   addFiles(e.dataTransfer.files);
 });
 
-document.getElementById('attach-btn').addEventListener('click', () => {
-  document.getElementById('file-input').click();
-});
+/* ---------- Event wiring ---------- */
+
+document.getElementById('send').addEventListener('click', send);
+document.getElementById('send-hint').textContent = `${MOD}+Enter`;
+for (const k of document.querySelectorAll('kbd[data-mod]')) k.textContent = MOD;
+document.getElementById('library-btn').title = `Saved prompts (${MOD}+/)`;
+document.getElementById('send').title = `Send to the selected models (${MOD}+Enter)`;
+
+document.getElementById('attach-btn').addEventListener('click', () => document.getElementById('file-input').click());
 document.getElementById('file-input').addEventListener('change', (e) => {
   if (e.target.files?.length) addFiles(e.target.files);
   e.target.value = '';
 });
+document.querySelector('[data-action="open-settings"]').addEventListener('click', () => chrome.runtime.openOptionsPage());
+document.querySelector('[data-action="new-conversation"]').addEventListener('click', newConversationAll);
+document.querySelector('[data-action="new-temporary-chat"]').addEventListener('click', newTemporaryChatAll);
+for (const b of document.querySelectorAll('[data-view-btn]')) b.addEventListener('click', () => setView(b.dataset.viewBtn));
+for (const b of document.querySelectorAll('[data-layout]')) b.addEventListener('click', () => setLayoutMode(b.dataset.layout));
+for (const b of document.querySelectorAll('[data-per-row]')) b.addEventListener('click', () => setMaxPerRow(b.dataset.perRow));
+document.getElementById('show-all').addEventListener('click', () => { state.sitesFocus = null; saveState(); layoutSites(); });
+document.getElementById('intro-go').addEventListener('click', () => setView('answers'));
+document.getElementById('empty-sites').addEventListener('click', () => setView('sites'));
 
-document.querySelector('[data-action="open-settings"]').addEventListener('click', () => {
-  chrome.runtime.openOptionsPage();
-});
-
-for (const chip of document.querySelectorAll('.chip[data-per-row]')) {
-  chip.addEventListener('click', () => setMaxPerRow(chip.dataset.perRow));
-}
-
-for (const chip of document.querySelectorAll('.chip[data-layout]')) {
-  chip.addEventListener('click', () => setLayoutMode(chip.dataset.layout));
-}
-
-document.querySelector('[data-action="compare"]')?.addEventListener('click', openCompare);
-document.querySelector('[data-action="new-conversation"]')?.addEventListener('click', newConversationAll);
-document.querySelector('[data-action="new-temporary-chat"]')?.addEventListener('click', newTemporaryChatAll);
-document.getElementById('controls-toggle')?.addEventListener('click', toggleControls);
-document.getElementById('prompt-toggle')?.addEventListener('click', togglePrompt);
-
-document.getElementById('library-btn').addEventListener('click', (e) => {
-  e.stopPropagation();
-  const popup = document.getElementById('library-popup');
-  if (popup.hidden) openLibrary(); else closeLibrary();
+document.getElementById('library-btn').addEventListener('click', () => {
+  if (document.getElementById('library-popup').hidden) openLibrary(); else closeLibrary();
 });
 document.getElementById('library-save').addEventListener('click', saveCurrentPromptToLibrary);
-document.getElementById('library-close').addEventListener('click', closeLibrary);
+document.getElementById('library-close').addEventListener('click', () => closeLibrary());
 
-
-document.getElementById('compare-refresh').addEventListener('click', refreshCompare);
-document.getElementById('compare-export').addEventListener('click', exportCompareMarkdown);
-document.getElementById('compare-close').addEventListener('click', closeCompare);
+document.getElementById('history-btn').addEventListener('click', () => toggleHistory());
+document.getElementById('history-close').addEventListener('click', () => toggleHistory(false));
+document.getElementById('history-search').addEventListener('input', renderHistoryList);
+document.getElementById('past-back').addEventListener('click', () => { closePast(); promptEl.focus(); });
+document.getElementById('past-export').addEventListener('click', () => pastView && downloadMarkdown(pastView));
+document.getElementById('past-delete').addEventListener('click', async () => {
+  if (!pastView) return;
+  await deleteRound(pastView.id);
+  closePast();
+  await refreshHistory();
+  showBanner('Deleted from past questions.');
+});
 
 /* ---------- Keyboard shortcuts ---------- */
+
+function latestRound() {
+  return pastView || rounds[rounds.length - 1] || null;
+}
 
 document.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const cmd = e.metaKey || e.ctrlKey;
 
-  // Escape closes the open overlay.
   if (e.key === 'Escape') {
-    const open = openOverlayId();
-    if (open) { e.preventDefault(); closeOverlay(open); }
+    if (!document.getElementById('library-popup').hidden) { e.preventDefault(); closeLibrary(); return; }
+    if (!document.getElementById('history-panel').hidden) { e.preventDefault(); toggleHistory(false); return; }
+    if (judgeRound) { e.preventDefault(); closeJudgeEditor(judgeRound); judgeRound.el.querySelector('[data-act="judge"]')?.focus(); judgeRound = null; return; }
+    const reading = [...rounds, pastView].find(r => r?.el?.dataset.reading);
+    if (reading) { e.preventDefault(); toggleReading(reading, null); return; }
     return;
   }
 
   if (!cmd) {
-    // Alt+1..9 shows the nth pane. Use e.code: on macOS, Option+1 types "¡".
+    // Alt+1..9: in Sites, show the nth site (its tab in Tabs layout); in
+    // Answers, read the nth answer of the latest round at full width. Use
+    // e.code: on macOS, Option+1 types "¡".
     const digit = /^Digit([1-9])$/.exec(e.code || '');
     if (e.altKey && !e.shiftKey && digit) {
-      const id = state.crew[Number(digit[1]) - 1];
-      if (!id) return;
-      e.preventDefault();
-      if (state.layoutMode === 'tabs') setActiveTab(id);
-      else focusPane(id);
+      const n = Number(digit[1]) - 1;
+      if (state.view === 'sites') {
+        const id = state.crew[n];
+        if (!id) return;
+        e.preventDefault();
+        if (state.layoutMode === 'tabs' && sitesMode() !== 'focus') setActiveTab(id); else focusPane(id);
+      } else {
+        const r = latestRound();
+        const a = r?.answers[n];
+        if (!a) return;
+        e.preventDefault();
+        toggleReading(r, a.id);
+      }
     }
     return;
   }
 
-  // Cmd+K: focus prompt
   if (e.key.toLowerCase() === 'k' && !e.altKey && !e.shiftKey) {
     e.preventDefault();
-    if (state.promptCollapsed) togglePrompt();
-    document.getElementById('prompt').focus();
+    promptEl.focus();
     return;
   }
-  // Cmd+/: toggle library
   if (e.key === '/' && !e.altKey && !e.shiftKey) {
     e.preventDefault();
-    const popup = document.getElementById('library-popup');
-    if (popup.hidden) openLibrary(); else closeLibrary();
+    if (document.getElementById('library-popup').hidden) openLibrary(); else closeLibrary();
     return;
   }
-  // Cmd+Shift+C: toggle Compare
+  // Cmd/Ctrl+Shift+C (was: open Compare) switches between Answers and Sites.
   if (e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault();
-    const drawer = document.getElementById('compare-drawer');
-    if (drawer.hidden) openCompare(); else closeCompare();
+    setView(state.view === 'answers' ? 'sites' : 'answers');
   }
 });
 
@@ -1526,12 +1367,14 @@ function showBanner(text, ms = 4500) {
   el.textContent = text;
   el.classList.add('is-visible');
   if (bannerTimer) clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => { el.classList.remove('is-visible'); }, ms);
+  bannerTimer = setTimeout(() => el.classList.remove('is-visible'), ms);
 }
 
 loadLibrary()
   .then(loadState)
+  .then(refreshHistory)
   .catch(err => {
     console.error('[multai] could not load settings', err);
     render();
   });
+autoGrow();

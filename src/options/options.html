@@ -16,8 +16,8 @@
     </header>
 
     <section aria-labelledby="crew-heading">
-      <h2 id="crew-heading">Crew</h2>
-      <p class="muted">The providers that are active in the cockpit. The others wait on the bench. Changes apply to an open cockpit at once.</p>
+      <h2 id="crew-heading">Models</h2>
+      <p class="muted">The models a new question is sent to. The same choice is made with the chips under the text box in the cockpit. Changes apply to an open cockpit at once.</p>
       <div id="crew-config" class="crew-config"></div>
       <p class="muted small" id="crew-summary" role="status" aria-live="polite"></p>
     </section>
@@ -25,23 +25,36 @@
     <section aria-labelledby="keys-heading">
       <h2 id="keys-heading">Keyboard shortcuts</h2>
       <dl class="shortcuts">
-        <dt><kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>Send the prompt to every active pane</dd>
-        <dt><kbd data-mod>Ctrl</kbd> <kbd>K</kbd></dt><dd>Focus the prompt box</dd>
+        <dt><kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>Send the prompt to every selected model</dd>
+        <dt><kbd data-mod>Ctrl</kbd> <kbd>K</kbd></dt><dd>Focus the text box</dd>
         <dt><kbd data-mod>Ctrl</kbd> <kbd>/</kbd></dt><dd>Open the saved prompts</dd>
-        <dt><kbd data-mod>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>Open Compare</dd>
-        <dt><kbd data-alt>Alt</kbd> <kbd>1</kbd>…<kbd>9</kbd></dt><dd>Show only the nth pane (in Tabs layout: switch to its tab)</dd>
-        <dt><kbd>Esc</kbd></dt><dd>Close the open popup or drawer</dd>
+        <dt><kbd data-mod>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>Switch between Answers and Sites</dd>
+        <dt><kbd data-alt>Alt</kbd> <kbd>1</kbd>…<kbd>9</kbd></dt><dd>Answers: read the nth answer of the latest question alone. Sites: show only the nth site (in Tabs layout: switch to its tab)</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close the open popup, panel or judge editor, or go back from one answer to all answers</dd>
       </dl>
+    </section>
+
+    <section aria-labelledby="history-heading">
+      <h2 id="history-heading">Past questions</h2>
+      <p class="muted">Finished questions and their answers are kept on this computer so you can read, search and export them later. Questions asked in a temporary chat are never kept. At most the newest 200 questions and 3 MB are kept; older ones are removed first.</p>
+      <label class="crew-config-row history-row">
+        <span class="provider-name">Keep history</span>
+        <button type="button" class="toggle is-on" id="keep-history" role="switch" aria-checked="true" aria-label="Keep history"></button>
+      </label>
+      <div class="actions">
+        <button type="button" class="btn-ghost btn-danger" id="clear-history">Clear history</button>
+      </div>
+      <p class="muted small" id="history-count" role="status" aria-live="polite"></p>
     </section>
 
     <section aria-labelledby="data-heading">
       <h2 id="data-heading">Data</h2>
       <div class="actions">
-        <button type="button" class="btn-ghost" id="reset-crew">Reset crew to default</button>
+        <button type="button" class="btn-ghost" id="reset-crew">Reset models to default</button>
         <button type="button" class="btn-ghost btn-danger" id="clear-data">Clear all MultAI data</button>
       </div>
       <p class="muted small">
-        Clearing removes MultAI's own settings (crew, layout, saved prompts). Your chats on each
+        Clearing removes MultAI's own data (model choice, layout, saved prompts, past questions). Your chats on each
         provider's website are untouched.
       </p>
       <p class="muted small" id="data-status" role="status" aria-live="polite"></p>

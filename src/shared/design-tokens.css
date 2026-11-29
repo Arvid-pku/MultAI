@@ -1,21 +1,27 @@
 :root {
-  --bg: #FAF9F5;
-  --surface: #F0EEE6;
+  /* Paper and ink: neutral, cool surfaces so the answers carry the colour of
+     their content; one blue used only for interaction and focus. */
+  --bg: #F6F7F9;
+  --surface: #EDEFF3;
   --surface-raised: #FFFFFF;
-  --divider: #E8E6DC;
-  --divider-strong: #D9D6CC;
-  --text: #141413;
-  --text-muted: #6B6A66;
-  --text-subtle: #94938E;
-  --accent: #C96442;
-  --accent-hover: #B85638;
-  --accent-soft: rgba(201, 100, 66, 0.10);
-  --accent-softer: rgba(201, 100, 66, 0.04);
+  --divider: #E2E4E9;
+  --divider-strong: #CDD1D9;
+  --text: #1B1E24;
+  --text-muted: #5D6472;
+  --text-subtle: #8A919E;
+  --accent: #2F5BD3;
+  --accent-hover: #2349B4;
+  --accent-soft: rgba(47, 91, 211, 0.10);
+  --accent-softer: rgba(47, 91, 211, 0.05);
+  --ok: #1F7A4D;
+  --warn: #8A5A00;
+  --danger: #B3261E;
+  --code-bg: #F1F3F6;
 
   /* System fonts only: extension pages make no network requests. */
-  --font-display: 'Charter', 'Iowan Old Style', 'Palatino Linotype', 'Georgia', serif;
-  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -27,34 +33,37 @@
   --space-8: 64px;
 
   --radius-sm: 4px;
-  --radius: 8px;
-  --radius-lg: 12px;
+  --radius: 6px;
+  --radius-lg: 10px;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 120ms;
-  --duration: 200ms;
-  --duration-slow: 320ms;
+  --duration: 180ms;
+  --duration-slow: 300ms;
 
-  --text-button-on-accent: #FAF9F5;
-  --danger: #B4432A;
+  --text-button-on-accent: #FFFFFF;
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #262624;
-    --surface: #30302E;
-    --surface-raised: #3A3A37;
-    --divider: #3D3C39;
-    --divider-strong: #4A4944;
-    --text: #E8E6DC;
-    --text-muted: #A1A09A;
-    --text-subtle: #706F6A;
-    --accent: #D97A5C;
-    --accent-hover: #C96442;
-    --accent-soft: rgba(217, 122, 92, 0.15);
-    --accent-softer: rgba(217, 122, 92, 0.06);
-    --danger: #E8896B;
+    --bg: #15171B;
+    --surface: #1F2228;
+    --surface-raised: #1B1E23;
+    --divider: #2A2E36;
+    --divider-strong: #3A3F49;
+    --text: #E5E7EB;
+    --text-muted: #9AA3B2;
+    --text-subtle: #6E7684;
+    --accent: #8EA9F5;
+    --accent-hover: #A9BEF8;
+    --accent-soft: rgba(142, 169, 245, 0.16);
+    --accent-softer: rgba(142, 169, 245, 0.07);
+    --ok: #6CC59A;
+    --warn: #E0B25C;
+    --danger: #F08A80;
+    --code-bg: #20242B;
+    --text-button-on-accent: #10131A;
   }
 }
 
@@ -75,8 +84,8 @@ html, body {
 
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-display);
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: -0.005em;
   margin: 0;
   color: var(--text);
 }
