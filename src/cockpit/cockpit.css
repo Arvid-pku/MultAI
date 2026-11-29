@@ -316,6 +316,39 @@ body[data-view="answers"] .sites-bar { display: none; }
 .round-answers > .answer + .answer { border-left: 1px solid var(--divider); }
 
 .answer-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); margin-bottom: var(--space-2); }
+
+/* Long rounds: columns limited to the stage height, each scrolls on its own
+   with its header pinned; the page scrolls on at a column's end. */
+.round.is-tall .round-answers > .answer {
+  max-height: var(--col-max, 70vh);
+  overflow-y: auto;
+  padding-top: 0;
+  scrollbar-width: thin;
+}
+.round.is-tall .answer-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-raised);
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-2);
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--divider);
+}
+.round.is-tall .answer-body { padding-top: var(--space-2); }
+.answer-more { display: none; }
+.round.is-tall .answer.has-more .answer-more {
+  display: block;
+  position: sticky;
+  bottom: calc(-1 * var(--space-3));   /* also covers the column's bottom padding */
+  margin: -40px calc(-1 * var(--space-5)) 0 calc(-1 * var(--space-4));
+  padding: 24px var(--space-4) calc(var(--space-3) + 2px);
+  background: linear-gradient(to bottom, transparent, var(--surface-raised) 55%);
+  font-size: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.round[data-reading] .answer.is-reading { max-height: none; overflow: visible; }
 .answer-name { font-size: 14px; font-weight: 650; }
 .answer-state { font-size: 12px; color: var(--text-muted); }
 .answer-stats { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); margin-left: auto; }

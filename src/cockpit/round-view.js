@@ -60,13 +60,11 @@ function buildAnswer(round, a, H, { verdict = false } = {}) {
   const note = h('div', 'answer-note');
   const noteText = h('p', 'answer-note-text');
   const noteActions = h('div', 'answer-note-actions');
-  if (!round.past) {
-    noteActions.append(
-      button('btn-ghost', 'Open the site', () => H.openSite(a.id)),
-      button('link', 'Read again', () => H.readAgain(round, a, verdict))
-    );
-  }
+  if (!round.past) noteActions.append(button('btn-ghost', 'Open the site', () => H.openSite(a.id)));
   note.append(noteText, noteActions);
+  // Shown at the bottom edge of a column that scrolls and has more below.
+  const more = h('div', 'answer-more', 'More below');
+  more.setAttribute('aria-hidden', 'true');
 
   const actions = h('footer', 'answer-actions');
   actions.append(
@@ -74,12 +72,26 @@ function buildAnswer(round, a, H, { verdict = false } = {}) {
     button('link', 'Quote', () => H.quoteAnswer(a, selectionWithin(body)), { 'data-act': 'quote' })
   );
   if (!verdict) actions.append(button('link', 'Read alone', () => toggleReading(round, a.id), { 'data-act': 'read' }));
-  if (!round.past) actions.append(button('link', 'Open site', () => H.openSite(a.id), { 'data-act': 'site' }));
+  if (!round.past) {
+    actions.append(
+      button('link', 'Read again', () => H.readAgain(round, a, verdict), { 'data-act': 'read-again', title: 'Read the last reply from the site now' }),
+      button('link', 'Open site', () => H.openSite(a.id), { 'data-act': 'site' })
+    );
+  }
   for (const b of actions.querySelectorAll('button')) b.setAttribute('aria-label', `${b.textContent}: ${a.label}${verdict ? ' verdict' : ''}`);
 
-  sec.append(head, body, note, actions);
+  sec.append(head, body, note, more, actions);
   a.el = sec;
+  a.round = round;
   a.paintedText = null;
+  a.follow = true;
+  // A column that scrolls follows new text while the answer is written,
+  // unless the user has scrolled up in it.
+  sec.addEventListener('scroll', () => {
+    if (!sec._programmatic) a.follow = atEnd(sec);
+    sec._programmatic = false;
+    updateMore(sec);
+  }, { passive: true });
   paintAnswer(a);
   return sec;
 }
@@ -91,10 +103,17 @@ function selectionWithin(node) {
   return node.contains(r.commonAncestorContainer) ? sel.toString().trim() : '';
 }
 
+const atEnd = el => el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+function updateMore(sec) {
+  const scrolls = sec.scrollHeight > sec.clientHeight + 2;
+  sec.classList.toggle('has-more', scrolls && !atEnd(sec));
+}
+
 /** Bring an answer element up to date with its data. */
 export function paintAnswer(a) {
   const sec = a.el;
   if (!sec) return;
+  const following = a.follow && sec.scrollHeight > sec.clientHeight + 2;
   sec.dataset.state = a.state;
   sec.dataset.updates = String(a.updates || 0);
   sec.setAttribute('aria-busy', String(a.state === 'writing' || a.state === 'waiting'));
@@ -127,6 +146,30 @@ export function paintAnswer(a) {
     const b = sec.querySelector(`[data-act="${act}"]`);
     if (b) b.disabled = !hasText;
   }
+
+  if (a.round) fitRound(a.round);
+  if (a.state === 'writing' && following && sec.classList.contains('is-scroller')) {
+    sec._programmatic = true;
+    sec.scrollTop = sec.scrollHeight;
+  }
+  updateMore(sec);
+}
+
+// Long answers: when a column is taller than the visible stage, every column
+// of the round is limited to the stage height and scrolls on its own, with
+// its header pinned. Short rounds keep their natural height.
+function fitRound(round) {
+  const art = round.el;
+  if (!art) return;
+  const stage = art.closest('.answers');
+  if (!stage) return;
+  const limit = Math.max(240, stage.clientHeight - 32);
+  art.style.setProperty('--col-max', `${limit}px`);
+  if (art.classList.contains('is-tall')) return;
+  const tall = round.answers.some(a => a.el && a.el.scrollHeight > limit);
+  if (!tall) return;
+  art.classList.add('is-tall');
+  for (const a of round.answers) a.el?.classList.add('is-scroller');
 }
 
 /* ---------- Round ---------- */
@@ -213,6 +256,8 @@ export function layoutRound(round) {
   art.dataset.overflow = String(n > k);
   round.perView = k;
   updateStrip(round);
+  fitRound(round);
+  for (const a of round.answers) if (a.el) updateMore(a.el);
 }
 
 function firstVisibleIndex(round) {

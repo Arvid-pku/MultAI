@@ -1,7 +1,7 @@
 import { PROVIDERS, DEFAULT_CREW, getProvider } from '../shared/providers.js';
 import { MSG, sendToPane } from '../shared/messaging.js';
 import { MAX_ATTACHMENT_BYTES, formatSize, truncateName } from '../shared/attachments.js';
-import { takeBaseline, readAnswer } from './reader.js';
+import { takeBaseline, readAnswer, readNow } from './reader.js';
 import {
   buildRound, paintAnswer, layoutRound, toggleReading, addVerdict,
   openJudgeEditor, closeJudgeEditor, isTerminal
@@ -25,7 +25,7 @@ const DEFAULT_STATE = {
 const state = structuredClone(DEFAULT_STATE);
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = IS_MAC ? 'Cmd' : 'Ctrl';
-const MIN_TILE_HEIGHT = 360;
+const MIN_TILE_HEIGHT = 560;   // a real site needs room for its header and input
 
 const panes = {};             // { [providerId]: { iframe, origin, ready, state, element, fallback } }
 let attachments = [];
@@ -35,6 +35,8 @@ let temporary = false;        // set by Temporary chat until New chat or reload
 let pastView = null;          // a past round being read, or null
 let history = [];             // cached list for the Past questions panel
 const readers = new Map();    // providerId -> { round, answer, ctl }
+const inFlight = new Set();   // providers with a prompt being typed and sent right now
+const isBusy = id => !!readers.get(id)?.ctl.busy();
 
 /* ---------- Storage ---------- */
 
@@ -129,9 +131,57 @@ function renderView() {
     b.setAttribute('aria-pressed', String(b.dataset.viewBtn === state.view));
   }
   document.getElementById('answers').inert = state.view !== 'answers';
-  // The sites stay on screen under the reading layer; keep them out of the
-  // tab order and the accessibility tree while they are covered.
-  document.getElementById('sites').inert = state.view !== 'sites';
+  applyCover();
+}
+
+// While the Answers layer covers the sites, keep them out of keyboard
+// navigation and the accessibility tree, but never make the frames inert:
+// an inert frame cannot take focus, and the content scripts focus the
+// site's editor while they type a prompt (rich-text editors ignore input
+// without focus). Focus that a covered frame takes is handed back by
+// reclaimFocus().
+function applyCover() {
+  const covered = state.view === 'answers';
+  const sites = document.getElementById('sites');
+  if (covered) sites.setAttribute('aria-hidden', 'true'); else sites.removeAttribute('aria-hidden');
+  document.getElementById('sites-bar').inert = covered;
+  for (const head of sites.querySelectorAll('.pane-header, .pane-fallback')) head.inert = covered;
+  for (const f of sites.querySelectorAll('iframe')) {
+    if (covered) f.setAttribute('tabindex', '-1'); else f.removeAttribute('tabindex');
+  }
+}
+
+/* ---------- Focus while the sites are covered ---------- */
+
+let lastCockpitFocus = null;
+document.addEventListener('focusin', (e) => {
+  if (e.target instanceof Element && !e.target.closest('#sites')) lastCockpitFocus = e.target;
+});
+
+function coveredFrameWithFocus() {
+  const el = document.activeElement;
+  if (state.view !== 'answers' || !el || el.tagName !== 'IFRAME' || !el.closest('#sites')) return null;
+  return el.closest('.pane')?.dataset.provider || null;
+}
+
+// A covered site took focus (it focused its own input after a load, or Tab
+// reached it): give focus back, except while MultAI is typing into it.
+function reclaimFocus() {
+  const id = coveredFrameWithFocus();
+  if (!id || inFlight.has(id)) return;
+  const back = lastCockpitFocus && document.contains(lastCockpitFocus) && lastCockpitFocus.offsetParent ? lastCockpitFocus : document.getElementById('prompt');
+  back.focus();
+}
+window.addEventListener('blur', () => setTimeout(reclaimFocus, 0));
+
+// After a send in the Answers view, the text box gets focus back unless the
+// user has moved on to another control of the cockpit.
+function focusComposerAfterSend() {
+  if (state.view !== 'answers') return;
+  const el = document.activeElement;
+  const elsewhere = el && el !== document.body && el.tagName !== 'IFRAME' && !el.closest('#sites') && el.id !== 'prompt'
+    && (el.matches('input, textarea, select, [contenteditable="true"]'));
+  if (!elsewhere) document.getElementById('prompt').focus();
 }
 
 /* ---------- Sites ----------
@@ -190,9 +240,13 @@ function layoutSites() {
     const rows = Math.max(1, Math.ceil(shown.length / cols));
     const sites = document.getElementById('sites');
     const bar = document.getElementById('sites-bar');
-    const avail = sites.clientHeight - bar.offsetHeight - 16 - (rows - 1) * 12;
+    // One row: tiles take the full stage height. Several rows: each at least
+    // MIN_TILE_HEIGHT (or the stage height if smaller), and the stage scrolls.
+    const full = Math.max(200, sites.clientHeight - bar.offsetHeight - 16);
+    const shared = Math.floor((full - (rows - 1) * 12) / rows);
+    const rowH = rows === 1 ? full : Math.min(full, Math.max(MIN_TILE_HEIGHT, shared));
     grid.style.setProperty('--cols', String(cols));
-    grid.style.setProperty('--row-h', `${Math.max(MIN_TILE_HEIGHT, Math.floor(avail / rows))}px`);
+    grid.style.setProperty('--row-h', `${rowH}px`);
   }
   document.getElementById('show-all').hidden = mode !== 'focus';
   renderTabBar(mode);
@@ -474,6 +528,7 @@ function toggleCrew(id) {
   if (state.sitesFocus && !state.crew.includes(state.sitesFocus)) state.sitesFocus = null;
   saveState();
   ensurePanes();
+  applyCover();
   renderChips();
   layoutSites();
   renderEmpty();
@@ -717,15 +772,11 @@ function startReader(round, a, baseline, prompt, sentAt) {
   if (old) old.ctl.stop('Stopped reading: a new question was sent to this model.');
   const ctl = readAnswer({
     ask, id: a.id, baseline, prompt, sentAt,
-    update: (patch) => { Object.assign(a, patch); paintAnswer(a); }
+    update: (patch) => { Object.assign(a, patch); paintAnswer(a); },
+    // Called on every rest (an answer can be reopened if the site writes on).
+    settled: () => { probePane(a.id); maybeSave(round); }
   });
-  const entry = { round, answer: a, ctl };
-  readers.set(a.id, entry);
-  ctl.done.then(() => {
-    if (readers.get(a.id) === entry) readers.delete(a.id);
-    probePane(a.id);
-    maybeSave(round);
-  });
+  readers.set(a.id, { round, answer: a, ctl });
 }
 
 async function maybeSave(round) {
@@ -739,19 +790,18 @@ async function maybeSave(round) {
   }
 }
 
+// The user's way out of any misread: read the site's last reply now.
 async function readAgain(round, a) {
-  if (readers.has(a.id)) return;
+  if (isBusy(a.id)) { showBanner(`${a.label} is still being read. Wait until it has finished.`); return; }
   if (!panes[a.id]?.ready) { showBanner(`${a.label} is not loaded. Open the site to check it.`); return; }
-  try {
-    const r = await ask(a.id, { type: MSG.READ_LAST }, 6000);
-    const text = String(r.text || '').trim();
-    if (!text) { showBanner(`No answer found on the ${a.label} page.`); return; }
-    Object.assign(a, { text, markdown: false, state: 'finished', note: 'Read again from the page; it may be a different reply if the site has moved on.' });
-    paintAnswer(a);
-    maybeSave(round);
-  } catch (err) {
-    showBanner(`Could not read ${a.label}: ${friendlyError(err)}`);
-  }
+  const r = await readNow(ask, a.id);
+  if (!r) { showBanner(`No answer found on the ${a.label} page.`); return; }
+  const changed = r.text !== a.text;
+  Object.assign(a, { text: r.text, markdown: r.markdown, state: 'finished', note: 'Read again from the site. If the site has moved on to another reply, this is that reply.' });
+  a.paintedText = null;
+  paintAnswer(a);
+  showBanner(changed ? `${a.label}: read again from the site.` : `${a.label}: the site shows the same answer.`);
+  maybeSave(round);
 }
 
 /* ---------- Send ---------- */
@@ -812,9 +862,16 @@ async function send() {
 
   const baselines = await Promise.all(ready.map(id => takeBaseline(ask, id)));
   const sentAt = Date.now();
-  const results = await Promise.allSettled(
-    ready.map(id => ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs))
-  );
+  const results = await Promise.allSettled(ready.map(async (id) => {
+    inFlight.add(id);
+    try {
+      return await ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs);
+    } finally {
+      inFlight.delete(id);
+    }
+  }));
+  // Typing the prompt moved focus into a site; give it back.
+  focusComposerAfterSend();
 
   const failures = [];
   results.forEach((r, i) => {
@@ -872,7 +929,7 @@ function openJudge(round) {
   judgeRound = round;
   const models = state.crew.map(id => ({
     id, label: label(id),
-    ready: panes[id]?.ready && !signedOut(id) && !readers.has(id)
+    ready: panes[id]?.ready && !signedOut(id) && !isBusy(id)
   }));
   openJudgeEditor(round, models, (choice) => sendJudge(round, choice), () => {
     closeJudgeEditor(round);
@@ -882,7 +939,7 @@ function openJudge(round) {
 }
 
 async function sendJudge(round, { judge, ids, prompt }) {
-  if (readers.has(judge)) { showBanner(`${label(judge)} is still writing. Wait until it has finished.`); return; }
+  if (isBusy(judge)) { showBanner(`${label(judge)} is still writing. Wait until it has finished.`); return; }
   closeJudgeEditor(round);
   judgeRound = null;
   const v = { ...makeAnswer(judge, 'waiting'), judged: ids };
@@ -891,12 +948,16 @@ async function sendJudge(round, { judge, ids, prompt }) {
   v.el.scrollIntoView({ block: 'nearest' });
   const baseline = await takeBaseline(ask, judge);
   const sentAt = Date.now();
+  inFlight.add(judge);
   try {
     await ask(judge, { type: MSG.BROADCAST, payload: { prompt, files: [] } }, 45000);
   } catch (err) {
     Object.assign(v, { state: 'failed', note: `Not sent: ${friendlyError(err)}.` });
     paintAnswer(v);
     return;
+  } finally {
+    inFlight.delete(judge);
+    focusComposerAfterSend();
   }
   if (!baseline.ok) {
     Object.assign(v, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${label(judge)} page; read the verdict on the site.` });
@@ -1075,7 +1136,7 @@ setInterval(() => {
   if (document.hidden) return;
   for (const id of state.crew) {
     const pane = panes[id];
-    if (readers.has(id)) continue;
+    if (isBusy(id)) continue;
     if (pane?.ready && (!pane.state || pane.state.generating || !pane.state.ready)) probePane(id);
   }
 }, 4000);
