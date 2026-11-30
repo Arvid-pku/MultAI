@@ -34,6 +34,7 @@ async function ensureDynamicDNR() {
       },
       condition: {
         requestDomains: PROVIDER_DOMAINS,
+        initiatorDomains: [chrome.runtime.id],
         resourceTypes: ['sub_frame']
       }
     }];
