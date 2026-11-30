@@ -22,22 +22,23 @@ MultAI is a Chrome extension that sends one prompt to several AI chat sites at o
 4. Click **Load unpacked** and select the project folder (the one that contains `manifest.json`).
 5. Click the MultAI action in the toolbar to open the cockpit. The cockpit also opens once by itself right after the first install.
 
-The first time, the cockpit opens on the **Sites** view: sign in to each site in its tile. Your browser session is reused after that.
+The first time, the Answers view lists the selected models and whether each site is ready. For a site that needs sign-in, click Open site, sign in in its tile, and go back to Answers. Your browser session is reused after that.
 
 ## How it works
 
 The cockpit has two views over the same provider pages.
 
-- **Answers** (the default once you are signed in). Each question is a *round*: your prompt, then one column per model. MultAI reads each answer from the site while the model writes and typesets it itself (paragraphs, lists, tables, code blocks). Each answer shows its state (waiting, writing, finished, failed, needs sign-in) and, when finished, how long it took and how many words it has. Follow-up questions add rounds below, so the page reads as one conversation with parallel answers.
+- **Answers** (the default). Each question is a *round*: your prompt, then one column per model. MultAI reads each answer from the site while the model writes and typesets it itself (paragraphs, lists, tables, code blocks). Each answer shows its state (waiting, writing, finished, failed, needs sign-in) and, when finished, how long it took and how many words it has. Follow-up questions add rounds below, so the page reads as one conversation with parallel answers.
 - **Sites**. The real provider websites, tiled or as tabs, for signing in, choosing a model inside a site, checking an upload or continuing in one site by hand.
 
 The text box is at the bottom of both views. The chips under it choose the models to ask, and each chip shows whether that site is ready (filled dot), still loading, needs you to sign in, or is not answering.
 
 ## Features
 
-- **Live answers**: four answers fit side by side at 1440 px; with more models, no column is narrower than 320 px and a strip above the answers says which are shown, with Previous and Next. At 800 px two columns fit. When an answer is taller than the window, the round's columns are limited to the window height and scroll on their own with the model's name pinned at the top; a column that is being written follows the new text unless you scroll up in it.
-- **Per answer**: Copy (as Markdown when the site offers its own copy button), Quote into the next prompt (the selected part, or the whole answer), Read alone (one answer at reading width, with previous and next model), Read again (reads the site's last reply now, the way out of any misread), and Open site (switches to that site in the Sites view).
-- **Per round**: Copy as Markdown, Export as a `.md` file, and **Ask one model to judge**: an editor opens inside the round with a judging prompt composed from the answers you tick; choose the judge, edit the prompt, send. The verdict appears in the same round as "Verdict by …", read live like any answer.
+- **Live answers**: four answers fit side by side from 1280 px; with more models, no column is narrower than 300 px and a strip above the answers says which are shown, with Previous and Next. At 800 px two columns fit. When an answer is taller than the window, the round's columns are limited so that the whole round fits the window, and each scrolls on its own with the model's name pinned at the top and its actions pinned at the bottom. A column never scrolls by itself: it stays at the start of the answer, shows the word count while the model writes, and says More below when the answer is longer than the column. A model's column starts as soon as that site has taken the prompt, so a slow site holds back only its own column.
+- **Round head**: the question is the round's headline. A long prompt is cut to three lines with Show all; text quoted with Quote is folded under the headline as "Quoted from <model>", and past questions are listed by the question, not by the quote.
+- **Per answer**: each column is numbered. The number is the one used by Alt+1 to 9 (Option on a Mac) to read that answer alone, and "Answer 2" in the judge prompt is column 2. The actions are Copy (as Markdown when the site offers its own copy button), Quote into the next prompt (the selected part, or the whole answer), Read alone (one answer at reading width, with previous and next model), Open site (switches to that site in the Sites view), and Read again, the round-arrow button at the right of each column's actions (reads the site's last reply now, the way out of any misread).
+- **Per round**: Copy as Markdown, Export as a `.md` file, and **Ask one model to judge**: an editor opens inside the round with a judging prompt composed from the answers you tick; choose the judge, edit the prompt, send. You can hide the model names from the judge; the answers then appear as "Answer 1", "Answer 2" and so on. The verdict appears in the same round as "Verdict by …", read live like any answer, with a line that names the columns it judged.
 
 ![Judging inside the round](figures/judge.png)
 
@@ -60,7 +61,7 @@ The text box is at the bottom of both views. The chips under it choose the model
 
 ## When a site cannot be read
 
-Provider sites change their pages often, so reading is built to fail safely. Sending, New chat and Temporary chat use the same path as before and do not depend on reading. If MultAI cannot find an answer on a page, or nothing appears within 30 seconds, that answer's column says so in plain words and offers **Open the site**; MultAI keeps checking slowly for 5 minutes and switches the column to "writing" if a reply appears. The other columns are unaffected. Every answer has **Read again**. The selectors at the top of `src/providers/<provider>/content.js` are the place to look when a site changes.
+Provider sites change their pages often, so reading is built to fail safely. Sending, New chat and Temporary chat use the same path as before and do not depend on reading. If MultAI cannot find an answer on a page, or nothing appears within 30 seconds, that answer's column says so in plain words, directly under the model's name, and offers **Open the site**; when the prompt did not reach that site (signed out, not loaded, or the send failed), it also offers **Send again**, which sends the question to that model only; MultAI keeps checking slowly for 5 minutes and switches the column to "writing" if a reply appears. The other columns are unaffected. Every answer has **Read again**. The selectors at the top of `src/providers/<provider>/content.js` are the place to look when a site changes.
 
 How an answer is read: while the model writes, MultAI polls the page about once a second for the plain text of the last reply (it never clicks anything then), and tells a new reply from the previous one by the number of reply elements and their text. An answer is finished when the site's stop button, seen during this answer, has gone and the text has stopped changing; if the stop button was never seen, the text must stay unchanged for 8 seconds, because models pause to think or search. MultAI then reads the answer once more through the site's own copy button, if it has one, to get Markdown. For 40 seconds after that it checks a few more times (read-only); if the site wrote on, the answer is reopened and read to its end.
 
@@ -124,7 +125,7 @@ These are the paths the code takes; they are tested against stub pages, and real
 
 ## Status
 
-Version 0.2.0. The Answers view, judging and past questions are new in this version and have been tested on stub pages only; please report sites where reading fails.
+Version 0.2.1. The Answers view, judging and past questions are new in this version and have been tested on stub pages only; please report sites where reading fails.
 
 ## License
 

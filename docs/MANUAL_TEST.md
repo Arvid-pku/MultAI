@@ -1,21 +1,24 @@
 # Manual test on the real sites (about ten minutes)
 
 The automated tests in `tests/` run against stub pages. These steps check
-version 0.2.0 on the real provider sites in your own Chrome. For each step that
+version 0.2.1 on the real provider sites in your own Chrome. For each step that
 fails, send back the step number, the site, what you saw, and (where asked) the
 cockpit console output: open the cockpit, press F12, Console tab, copy the
 lines that start with `[multai]`.
 
 1. **Load.** In `chrome://extensions`, click the reload icon on MultAI (or Load
    unpacked), then click the MultAI toolbar icon.
-   Expected: the cockpit opens; the version on the extensions page is 0.2.0.
+   Expected: the cockpit opens; the version on the extensions page is 0.2.1.
    If not: a screenshot of the extensions page with any error shown.
 
-2. **Sign in.** Click **Sites**. Turn on all seven chips under the text box.
-   Sign in where needed.
-   Expected: each chip shows a filled dot (ready) within about 20 seconds of
-   its site loading; signed-out sites show "sign in".
-   If not: which chips stay on "loading", "sign in" or "no response".
+2. **Sign in.** The cockpit opens on **Answers**, with one numbered column
+   per selected model under the headline. Turn on all seven chips under the
+   text box. For each model marked "needs sign-in", click its **Open site**,
+   sign in in that tile, then click **Back to Answers**.
+   Expected: each model's column (and its chip) shows a filled dot and
+   "ready" within about 20 seconds of its site loading; signed-out sites show
+   "needs sign-in" with Open site.
+   If not: which models stay on "loading", "needs sign-in" or "no response".
 
 3. **First question.** Click **Answers**. Type
    `How do I reverse a list in Python? Show a short code example and a small table.`
@@ -44,15 +47,19 @@ lines that start with `[multai]`.
    every column shows the new answer, not round 1's. The reasoning model's
    column stays "writing" through its pauses and, when finished, ends with
    the same last sentence as the site shows (compare in Sites). Long columns
-   scroll on their own with the model name pinned at the top and "More below"
-   at the bottom edge. If a column looks cut off, **Read again** fixes it.
+   stay at the start of the answer while it is written (only the word count
+   grows); each scrolls on its own with the model name pinned at the top,
+   "More below" and the actions at the bottom, and the whole round fits the
+   window. If a column looks cut off, **Read again** (the round-arrow button
+   at the right of the column's actions) fixes it.
    If not: the site, whether the column was cut off (and where), and whether
    Read again fixed it.
 
 6. **Columns.** Click **Next** in the strip, then **Read alone** on one answer,
    then **Back to all answers**. Press Alt(Option)+2.
-   Expected: Next shows the other three answers; Read alone shows one answer
-   at reading width; Alt+2 opens the second answer alone; Esc goes back.
+   Expected: the columns are numbered 1 to 7 and the strip names them the
+   same way; Next shows the other three answers; Read alone shows one answer
+   at reading width; Alt+2 opens the answer numbered 2 alone; Esc goes back.
    If not: a screenshot.
 
 7. **Judge.** In round 1, click **Ask one model to judge**, untick all but two
