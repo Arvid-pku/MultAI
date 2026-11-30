@@ -13,8 +13,10 @@ headers, and a content script without the newer read message. One stub reply
 contains Markdown (code block, list, table); one contains `<img onerror>` and
 `<script>` text. Further scenarios: no stop button and a 5-second pause in
 the middle (`nostop`), writing on 6 seconds after looking finished
-(`resume`), a reply that starts after 35 seconds (`late`), and a reply of
-about 900 words (`long`). Each stub also records whether its editor had focus
+(`resume`), a reply that starts after 35 seconds (`late`), a reply of
+about 900 words (`long`), and a send button that stays disabled until
+2.5 seconds after typing starts, so the prompt is accepted late (`slowsend`;
+the content scripts wait up to 4 seconds for it). Each stub also records whether its editor had focus
 when the prompt was typed. No request leaves the machine: every URL is answered by a
 Playwright route.
 
@@ -40,8 +42,8 @@ node tests/shots.mjs                     # screenshots of the core views
 node tests/shots.mjs --figures           # also regenerate figures/*.png
 ```
 
-Sections: `firstrun answers judge history failsafe errors focus reading long
-sites keys composer layout options`. Screenshots go to `tests/out/` (ignored by git) or to
+Sections: `firstrun sendrace answers judge history failsafe errors focus
+reading long sites keys composer layout options`. Screenshots go to `tests/out/` (ignored by git) or to
 `MULTAI_TEST_OUT`. The pages are served at `http://localhost:8145` by default
 (only inside the test browser; no server is started); `MULTAI_TEST_BASE`
 changes it.

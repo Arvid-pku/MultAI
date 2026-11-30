@@ -7,7 +7,7 @@ import {
   openJudgeEditor, closeJudgeEditor, isTerminal
 } from './round-view.js';
 import {
-  HISTORY_KEY, loadHistory, saveRound, deleteRound, matches, roundToMarkdown, firstLine, MAX_ROUNDS
+  HISTORY_KEY, loadHistory, saveRound, deleteRound, matches, roundToMarkdown, promptTitle, MAX_ROUNDS
 } from './history.js';
 
 const STATE_KEY = 'multai.state';
@@ -55,11 +55,9 @@ function adoptState(saved) {
 
 async function loadState() {
   const saved = await chrome.storage.local.get(STATE_KEY);
-  const firstRun = !saved[STATE_KEY];
+  // The first run opens Answers: its empty state lists the selected models
+  // and whether each site is ready, with Open site where sign-in is needed.
   adoptState(saved[STATE_KEY]);
-  // First run: open the sites so the user can sign in.
-  if (firstRun) state.view = 'sites';
-  document.getElementById('sites-intro').hidden = !firstRun;
   render();
 }
 
@@ -110,17 +108,28 @@ function render() {
   renderView();
   renderChips();
   renderSitesBar();
+  renderSitesIntro();
   layoutSites();
   renderEmpty();
+}
+
+// The sign-in bar of the Sites view: shown exactly while the view is Sites
+// and a selected model needs sign-in. Tile height depends on the bar.
+function renderSitesIntro() {
+  const intro = document.getElementById('sites-intro');
+  const show = state.view === 'sites' && state.crew.some(id => readiness(id).key === 'signin');
+  if (intro.hidden === !show) return;
+  intro.hidden = !show;
+  layoutSites();
 }
 
 function setView(view) {
   const next = view === 'sites' ? 'sites' : 'answers';
   if (state.view === next) return;
   state.view = next;
-  if (next === 'answers') document.getElementById('sites-intro').hidden = true;
   saveState();
   renderView();
+  renderSitesIntro();
   layoutSites();
   if (next === 'answers') requestAnimationFrame(() => rounds.forEach(layoutRound));
 }
@@ -325,7 +334,6 @@ function updateFocusButton(id) {
 
 window.addEventListener('resize', () => requestAnimationFrame(() => {
   layoutSites();
-  updateChipsOverflow();
   rounds.forEach(layoutRound);
   if (pastView) layoutRound(pastView);
 }));
@@ -476,6 +484,7 @@ function updatePaneStatus(id) {
     el.dataset.key = r.key;
   }
   renderChip(id);
+  renderSitesIntro();
   renderEmpty();
 }
 
@@ -502,15 +511,7 @@ function renderChips() {
     box.appendChild(b);
     renderChip(p.id);
   }
-  updateChipsOverflow();
 }
-
-function updateChipsOverflow() {
-  const box = document.getElementById('chips');
-  box.classList.toggle('is-overflowing', box.scrollWidth > box.clientWidth + 1);
-  box.classList.toggle('is-at-end', box.scrollLeft + box.clientWidth >= box.scrollWidth - 2);
-}
-document.getElementById('chips').addEventListener('scroll', updateChipsOverflow, { passive: true });
 
 function renderChip(id) {
   const b = document.querySelector(`#chips .chip[data-provider="${id}"]`);
@@ -530,6 +531,7 @@ function toggleCrew(id) {
   ensurePanes();
   applyCover();
   renderChips();
+  renderSitesIntro();
   layoutSites();
   renderEmpty();
 }
@@ -725,7 +727,9 @@ const handlers = {
   readAgain: (round, a, verdict) => readAgain(round, a, verdict),
   copyRound: (round) => copyText(roundToMarkdown(round), 'Round copied as Markdown.'),
   exportRound: (round) => downloadMarkdown(round),
-  openJudge: (round) => openJudge(round)
+  openJudge: (round) => openJudge(round),
+  resend: (round, a) => resend(round, a),
+  canResend: (round) => !round.past && rounds[rounds.length - 1] === round
 };
 
 function renderConversation() {
@@ -743,6 +747,7 @@ function renderEmpty() {
   if (!show) return;
   const anyReady = state.crew.some(id => readiness(id).key === 'ready');
   document.getElementById('empty-none-ready').hidden = anyReady;
+  renderReadyList();
   const recent = history.slice(0, 3);
   const box = document.getElementById('empty-recent');
   box.hidden = !recent.length;
@@ -752,7 +757,7 @@ function renderEmpty() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'link';
-    b.textContent = firstLine(rec.prompt);
+    b.textContent = promptTitle(rec.prompt);
     b.addEventListener('click', () => openPast(rec.id));
     const t = document.createElement('span');
     t.className = 'muted';
@@ -760,6 +765,59 @@ function renderEmpty() {
     li.append(b, t);
     return li;
   }));
+}
+
+// The empty state's list of the selected models, one numbered row each,
+// with the same readiness as the chips. Rows are kept and updated in place
+// so that focus on an "Open site" button survives a status change.
+const READY_WORDS = { ready: 'ready', loading: 'loading', signin: 'needs sign-in', error: 'no response', busy: 'writing' };
+function renderReadyList() {
+  const list = document.getElementById('ready-list');
+  const none = !state.crew.length;
+  list.hidden = none;
+  document.getElementById('ready-foot').hidden = none;
+  document.getElementById('ready-none').hidden = !none;
+  if (list.dataset.crew !== state.crew.join()) {
+    list.dataset.crew = state.crew.join();
+    list.replaceChildren(...state.crew.map((id, i) => {
+      const li = document.createElement('li');
+      li.className = 'ready-row';
+      li.dataset.provider = id;
+      const num = document.createElement('span');
+      num.className = 'ready-num';
+      num.textContent = String(i + 1);
+      num.setAttribute('aria-hidden', 'true');
+      const dot = document.createElement('span');
+      dot.className = 'chip-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'ready-name';
+      name.textContent = label(id);
+      const word = document.createElement('span');
+      word.className = 'ready-state';
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'btn-ghost ready-open';
+      open.textContent = 'Open site';
+      open.setAttribute('aria-label', `Open site: ${label(id)}`);
+      open.addEventListener('click', () => openSite(id));
+      const line1 = document.createElement('div');
+      line1.className = 'ready-line';
+      line1.append(num, name);
+      const line2 = document.createElement('div');
+      line2.className = 'ready-line ready-sub';
+      line2.append(dot, word);
+      li.append(line1, line2, open);
+      return li;
+    }));
+  }
+  for (const li of list.children) {
+    const r = readiness(li.dataset.provider);
+    li.dataset.key = r.key;
+    li.title = r.title;
+    li.querySelector('.ready-state').textContent = READY_WORDS[r.key] || r.word;
+    li.querySelector('.ready-open').hidden = !['signin', 'error'].includes(r.key);
+  }
 }
 
 function makeAnswer(id, st, note = '') {
@@ -843,12 +901,15 @@ async function send() {
       id: newId(), at: Date.now(), prompt, files: files.map(f => f.name), temporary,
       answers: active.map(id => {
         if (ready.includes(id)) return makeAnswer(id, 'waiting');
-        if (signedOut(id)) return makeAnswer(id, 'signin', `${label(id)} is not signed in. Sign in on the site, then ask again.`);
-        return makeAnswer(id, 'failed', `${label(id)} has not loaded, so the prompt was not sent there.`);
+        if (signedOut(id)) return { ...makeAnswer(id, 'signin', `${label(id)} is not signed in. Sign in on the site, then use Send again.`), unsent: true };
+        return { ...makeAnswer(id, 'failed', `${label(id)} has not loaded, so the prompt was not sent there.`), unsent: true };
       }),
       verdicts: []
     };
+    const previous = rounds[rounds.length - 1];
     rounds.push(round);
+    // "Send again" belongs to the latest round only.
+    if (previous) for (const x of previous.answers) if (x.unsent) paintAnswer(x);
     document.getElementById('conversation').appendChild(buildRound(round, handlers));
     renderEmpty();
     requestAnimationFrame(() => {
@@ -861,55 +922,91 @@ async function send() {
   }
 
   const baselines = await Promise.all(ready.map(id => takeBaseline(ask, id)));
-  const sentAt = Date.now();
-  const results = await Promise.allSettled(ready.map(async (id) => {
+  // Each model is handled as soon as its own send is done: a site that is
+  // slow to take the prompt holds back only its own column. Its reader
+  // counts time from that model's own send.
+  const failures = [];
+  await Promise.allSettled(ready.map(async (id, i) => {
+    let error = null;
     inFlight.add(id);
     try {
-      return await ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs);
+      await ask(id, { type: MSG.BROADCAST, payload: { prompt, files } }, timeoutMs);
+    } catch (err) {
+      error = err;
     } finally {
       inFlight.delete(id);
     }
-  }));
-  // Typing the prompt moved focus into a site; give it back.
-  focusComposerAfterSend();
-
-  const failures = [];
-  results.forEach((r, i) => {
-    const id = ready[i];
     const a = round?.answers.find(x => x.id === id);
-    if (r.status === 'rejected') {
-      failures.push(`${label(id)}: ${friendlyError(r.reason)}`);
-      if (a) { Object.assign(a, { state: 'failed', note: `Not sent: ${friendlyError(r.reason)}.` }); paintAnswer(a); }
-      return;
-    }
-    if (!a) return;
     try {
-      if (!baselines[i].ok) {
-        Object.assign(a, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${label(id)} page; read it on the site.` });
-        paintAnswer(a);
-      } else {
-        startReader(round, a, baselines[i], prompt, sentAt);
+      if (error) {
+        failures[i] = `${label(id)}: ${friendlyError(error)}`;
+        if (a) { Object.assign(a, { state: 'failed', unsent: true, note: `Not sent: ${friendlyError(error)}.` }); paintAnswer(a); }
+        return;
+      }
+      if (a) {
+        if (!baselines[i].ok) {
+          Object.assign(a, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${label(id)} page; read it on the site.` });
+          paintAnswer(a);
+        } else {
+          startReader(round, a, baselines[i], prompt, Date.now());
+        }
       }
     } catch (err) {
       console.warn('[multai] reader failed to start', id, err);
     }
-  });
+    probePane(id);
+    setTimeout(() => probePane(id), 1500);
+  }));
+  // Typing the prompt moved focus into a site; give it back.
+  focusComposerAfterSend();
   if (round) maybeSave(round);
 
-  if (failures.length) {
-    showBanner(`Not sent to ${failures.join('; ')}. Your prompt is still in the box.`, 8000);
+  // If any site took the prompt, the box is cleared; a column that did not
+  // get it offers Send again. If none took it, the prompt stays in the box.
+  const failed = failures.filter(Boolean);
+  if (failed.length === ready.length) {
+    showBanner(`Not sent to ${failed.join('; ')}. Your prompt is still in the box.`, 8000);
   } else {
     if (promptEl.value === rawPrompt) { promptEl.value = ''; autoGrow(); }
     attachments = attachments.filter(f => !files.includes(f));
     renderAttachments();
-  }
-  for (const id of ready) {
-    probePane(id);
-    setTimeout(() => probePane(id), 1500);
+    if (failed.length) showBanner(`Not sent to ${failed.join('; ')}. Use Send again in that column.`, 8000);
   }
   isSending = false;
   sendBtn.disabled = false;
   sendBtn.textContent = 'Send';
+}
+
+// Send a round's prompt again to one model whose column did not get it
+// (signed out or not loaded at send time, or the send failed). Files are not
+// sent again.
+async function resend(round, a) {
+  if (isSending || inFlight.has(a.id) || isBusy(a.id)) { showBanner(`${a.label} is busy. Try again when it has finished.`); return; }
+  await probePane(a.id);
+  if (!panes[a.id]?.ready || signedOut(a.id)) { showBanner(`${a.label} is not ready yet. Open the site to check it.`); return; }
+  Object.assign(a, { state: 'waiting', note: '', unsent: false, text: '', ms: 0, updates: 0 });
+  paintAnswer(a);
+  const baseline = await takeBaseline(ask, a.id);
+  inFlight.add(a.id);
+  try {
+    await ask(a.id, { type: MSG.BROADCAST, payload: { prompt: round.prompt, files: [] } }, 45000);
+  } catch (err) {
+    Object.assign(a, { state: 'failed', unsent: true, note: `Not sent: ${friendlyError(err)}.` });
+    paintAnswer(a);
+    return;
+  } finally {
+    inFlight.delete(a.id);
+    focusComposerAfterSend();
+  }
+  if (round.files?.length) showBanner(`Sent to ${a.label} without the attached files.`);
+  if (!baseline.ok) {
+    Object.assign(a, { state: 'unreadable', note: `Sent. MultAI cannot read answers on this ${a.label} page; read it on the site.` });
+    paintAnswer(a);
+    maybeSave(round);
+    return;
+  }
+  startReader(round, a, baseline, round.prompt, Date.now());
+  probePane(a.id);
 }
 
 function friendlyError(err) {
@@ -993,7 +1090,7 @@ function renderHistoryList() {
     open.className = 'history-open';
     const t = document.createElement('span');
     t.className = 'history-prompt';
-    t.textContent = firstLine(rec.prompt, 120);
+    t.textContent = promptTitle(rec.prompt, 120);
     const m = document.createElement('span');
     m.className = 'history-meta';
     m.textContent = `${new Date(rec.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, ${rec.answers.map(a => a.label).join(', ')}`;
@@ -1003,7 +1100,7 @@ function renderHistoryList() {
     del.type = 'button';
     del.className = 'link history-delete';
     del.textContent = 'Delete';
-    del.setAttribute('aria-label', `Delete: ${firstLine(rec.prompt, 60)}`);
+    del.setAttribute('aria-label', `Delete: ${promptTitle(rec.prompt, 60)}`);
     del.addEventListener('click', async () => {
       await deleteRound(rec.id);
       if (pastView?.id === rec.id) closePast();

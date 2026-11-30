@@ -1,6 +1,6 @@
 /* MultAI cockpit. Two views over one stage: Answers (a reading layer drawn
    by the extension) and Sites (the provider pages). The composer sits at the
-   bottom of both. Spacing unit 4 px; sizes 12 / 13 / 15 / 17 / 22 px. */
+   bottom of both. Spacing unit 4 px; sizes 12 / 13 / 15 / 17 / 20 / 24 px. */
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -254,10 +254,43 @@ body[data-view="answers"] .sites-bar { display: none; }
 /* ---------- Answers ---------- */
 
 .conversation { padding: var(--space-5) var(--space-5) var(--space-7); }
+.conversation:empty { padding: 0; }
 
-.empty { max-width: 620px; margin: 10vh auto 0; padding: 0 var(--space-5) var(--space-7); }
-.empty-title { font-size: 22px; line-height: 1.3; margin-bottom: var(--space-3); }
-.empty-text { font-size: 15px; line-height: 1.6; color: var(--text-muted); margin: 0 0 var(--space-3); }
+/* The empty state is a blank sheet of the same build as a round: the
+   headline where a round's question starts, then one numbered column per
+   selected model under an ink rule. */
+.empty { max-width: none; margin: 0; padding: var(--space-5) var(--space-5) var(--space-7); }
+.empty-title { font-size: 24px; line-height: 1.25; letter-spacing: -0.01em; font-weight: 650; margin-bottom: var(--space-3); }
+.empty-text { font-size: 15px; line-height: 1.6; color: var(--text-muted); margin: 0 0 var(--space-3); max-width: 760px; }
+.ready-list {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface-raised);
+  border-top: 2px solid var(--text);
+  border-bottom: 1px solid var(--divider);
+}
+/* Hairlines only between neighbours: the list clips the shadows at its
+   left and top edges. */
+.ready-row {
+  flex: 1 1 170px;
+  min-height: 132px;
+  padding: var(--space-3) var(--space-5) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  box-shadow: -1px 0 0 var(--divider), 0 -1px 0 var(--divider);
+}
+.ready-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ready-name { font-size: 15px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.ready-sub { gap: 6px; }
+.ready-state { font-size: 12px; line-height: 1.4; color: var(--text-muted); }
+.ready-open { padding: 4px 10px; font-size: 12px; flex: none; }
+.ready-foot { margin: var(--space-3) 0 0; font-size: 13px; line-height: 1.5; color: var(--text-muted); }
 .empty-recent { margin-top: var(--space-6); }
 .empty-recent h2 { font-size: 13px; color: var(--text-muted); font-weight: 600; margin-bottom: var(--space-2); }
 .empty-recent ul { list-style: none; margin: 0; padding: 0; }
@@ -266,16 +299,38 @@ body[data-view="answers"] .sites-bar { display: none; }
 
 .round { margin: 0 0 var(--space-7); outline: none; }
 .round + .round { padding-top: var(--space-5); border-top: 1px solid var(--divider-strong); }
-.round-head { max-width: 90ch; margin-bottom: var(--space-3); }
+.round-head { max-width: 760px; margin-bottom: var(--space-3); }
+/* The question as a headline, cut to three lines until "Show all". */
 .round-prompt {
-  font-size: 17px;
-  line-height: 1.45;
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-weight: 650;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 9em;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.round-prompt.is-open { display: block; -webkit-line-clamp: none; overflow: visible; }
+.round-more { font-size: 12px; padding: 4px 5px; margin: 2px 0 0 -5px; }
+.round-quote { margin-top: var(--space-1); }
+.round-quote summary { font-size: 12px; color: var(--text-muted); cursor: pointer; width: fit-content; border-radius: var(--radius-sm); }
+.round-quote blockquote {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--divider-strong);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16em;
   overflow-y: auto;
 }
-.round-meta { margin: var(--space-1) 0 0; font-size: 12px; color: var(--text-muted); }
+.round-quote blockquote p { margin: 0 0 0.5em; }
+.round-meta { margin: var(--space-1) 0 0; font-size: 12px; line-height: 1.4; color: var(--text-muted); }
 
 .round-strip { display: none; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); flex-wrap: wrap; }
 .round[data-overflow="true"]:not([data-reading]) .round-strip { display: flex; }
@@ -301,7 +356,7 @@ body[data-view="answers"] .sites-bar { display: none; }
   grid-auto-columns: var(--col-w, 100%);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  border-top: 1px solid var(--divider);
+  border-top: 2px solid var(--text);   /* the ink rule over the numbered columns */
   border-bottom: 1px solid var(--divider);
   background: var(--surface-raised);
   scrollbar-width: thin;
@@ -316,6 +371,22 @@ body[data-view="answers"] .sites-bar { display: none; }
 .round-answers > .answer + .answer { border-left: 1px solid var(--divider); }
 
 .answer-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); margin-bottom: var(--space-2); }
+/* The column number: "Answer 2" in the judge prompt, Alt+2 to read it alone. */
+.answer-num, .ready-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--divider-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
 
 /* Long rounds: columns limited to the stage height, each scrolls on its own
    with its header pinned; the page scrolls on at a column's end. */
@@ -336,22 +407,36 @@ body[data-view="answers"] .sites-bar { display: none; }
   border-bottom: 1px solid var(--divider);
 }
 .round.is-tall .answer-body { padding-top: var(--space-2); }
+/* The actions of a tall column stay pinned at its bottom, full width. */
+.round.is-tall:not([data-reading]) .round-answers > .answer { padding-bottom: 0; }
+.round.is-tall:not([data-reading]) .answer-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: auto calc(-1 * var(--space-5)) 0 calc(-1 * var(--space-4));
+  padding: var(--space-1) var(--space-5) var(--space-3) calc(var(--space-4) - 5px);
+  background: var(--surface-raised);
+  border-top: 1px solid transparent;
+}
+.round.is-tall:not([data-reading]) .answer.has-more .answer-actions { border-top-color: var(--divider); }
 .answer-more { display: none; }
-.round.is-tall .answer.has-more .answer-more {
+/* "More below" sits directly above the pinned actions (about 46 px). */
+.round.is-tall:not([data-reading]) .answer.has-more .answer-more {
   display: block;
   position: sticky;
-  bottom: calc(-1 * var(--space-3));   /* also covers the column's bottom padding */
+  bottom: 46px;
   margin: -40px calc(-1 * var(--space-5)) 0 calc(-1 * var(--space-4));
-  padding: 24px var(--space-4) calc(var(--space-3) + 2px);
+  padding: 24px var(--space-4) var(--space-1);
   background: linear-gradient(to bottom, transparent, var(--surface-raised) 55%);
   font-size: 12px;
+  line-height: 1.4;
   color: var(--text-muted);
   pointer-events: none;
 }
 .round[data-reading] .answer.is-reading { max-height: none; overflow: visible; }
-.answer-name { font-size: 14px; font-weight: 650; }
-.answer-state { font-size: 12px; color: var(--text-muted); }
-.answer-stats { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); margin-left: auto; }
+.answer-name { font-size: 15px; line-height: 1.3; font-weight: 650; }
+.answer-state { font-size: 12px; line-height: 1.4; color: var(--text-muted); }
+.answer-stats { font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums; color: var(--text-muted); margin-left: auto; }
 .answer[data-state="writing"] .answer-state { color: var(--accent); }
 .answer[data-state="writing"] .answer-state::before {
   content: '';
@@ -364,14 +449,13 @@ body[data-view="answers"] .sites-bar { display: none; }
   animation: pulse 1.2s ease-in-out infinite;
 }
 @keyframes pulse { 50% { opacity: 0.25; } }
-.answer[data-state="finished"] .answer-state { color: var(--ok); }
 .answer[data-state="failed"] .answer-state,
 .answer[data-state="unreadable"] .answer-state { color: var(--danger); }
 .answer[data-state="signin"] .answer-state,
 .answer[data-state="stopped"] .answer-state { color: var(--warn); }
 
 .answer-body {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   font-size: 15px;
   line-height: 1.6;
   max-width: 72ch;
@@ -413,9 +497,14 @@ body[data-view="answers"] .sites-bar { display: none; }
 .answer-note-text { margin: 0 0 var(--space-2); font-size: 13px; line-height: 1.5; }
 .answer-note-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
-.answer-actions { display: flex; flex-wrap: wrap; gap: 0; margin: var(--space-2) 0 0 -8px; }
-.answer-actions .link { font-size: 12px; padding: 4px 8px; }
+/* Always one line, at the column's bottom; Read again is the icon at the end. */
+.answer-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 0; margin: auto 0 0 -5px; padding-top: var(--space-1); }
+.answer-actions .link { font-size: 12px; line-height: 1.4; padding: 6px 5px; }
 .answer-actions .link:disabled { opacity: 0.4; }
+.answer-actions .icon-btn { margin-left: auto; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.answer-actions .icon-btn svg { display: block; }
+.round[data-reading] .answer-actions { position: static; }
+.round[data-reading] .answer.is-reading [data-act="read"] { display: none; }
 
 /* One answer at reading width. */
 .reading-bar { display: none; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
@@ -424,10 +513,11 @@ body[data-view="answers"] .sites-bar { display: none; }
 .round[data-reading] .round-answers { display: block; overflow: visible; }
 .round[data-reading] .answer { display: none; }
 .round[data-reading] .answer.is-reading { display: flex; max-width: 80ch; margin: 0 auto; padding: var(--space-5) var(--space-5); border-left: 0; }
-.round[data-reading] .answer.is-reading .answer-body { font-size: 16px; line-height: 1.65; }
+.round[data-reading] .answer.is-reading .answer-body { font-size: 17px; line-height: 1.65; }
 
 .round-verdicts:not(:empty) { margin-top: var(--space-4); display: grid; gap: var(--space-3); }
 .verdict {
+  max-width: 880px;
   border: 1px solid var(--divider-strong);
   border-left: 3px solid var(--text);
   border-radius: var(--radius);
@@ -435,9 +525,10 @@ body[data-view="answers"] .sites-bar { display: none; }
   padding: var(--space-3) var(--space-5) var(--space-3) var(--space-4);
 }
 .verdict .answer-body { max-width: 80ch; }
+.verdict-judged { margin: calc(-1 * var(--space-1)) 0 var(--space-2); font-size: 12px; line-height: 1.4; color: var(--text-muted); }
 
 .round-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-3); }
-.round-actions .btn-ghost { margin-left: var(--space-2); }
+.round-actions .btn-ghost { margin-right: var(--space-2); }
 
 .judge-editor {
   margin-top: var(--space-4);
@@ -452,7 +543,8 @@ body[data-view="answers"] .sites-bar { display: none; }
 .judge-title { font-size: 15px; }
 .judge-pick { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
 .judge-pick legend { font-size: 12px; color: var(--text-muted); margin-bottom: var(--space-1); padding: 0; }
-.judge-check { font-size: 14px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.judge-check { font-size: 14px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.judge-check input { accent-color: var(--accent); }
 .judge-who { font-size: 14px; display: flex; align-items: center; gap: var(--space-2); }
 .judge-who select, .judge-prompt {
   font: inherit;
@@ -563,17 +655,13 @@ body[data-view="answers"] .sites-bar { display: none; }
 .composer-row { display: flex; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .chips {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-1);
   flex: 1 1 auto;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: visible;
   padding: 3px 2px;
 }
-.chips::-webkit-scrollbar { display: none; }
-/* More chips than fit: fade the right edge to show that the row scrolls. */
-.chips.is-overflowing { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
-.chips.is-overflowing.is-at-end { -webkit-mask-image: none; mask-image: none; }
 .chip {
   flex: none;
   display: inline-flex;
@@ -591,19 +679,19 @@ body[data-view="answers"] .sites-bar { display: none; }
 .chip[aria-pressed="true"] { border-color: var(--divider-strong); color: var(--text); background: var(--bg); }
 .chip:hover { border-color: var(--text-muted); }
 .chip-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--text-subtle); flex: none; }
-.chip[data-key="ready"] .chip-dot { background: var(--ok); border-color: var(--ok); }
-.chip[data-key="busy"] .chip-dot { background: var(--accent); border-color: var(--accent); }
-.chip[data-key="signin"] .chip-dot { background: var(--warn); border-color: var(--warn); }
-.chip[data-key="error"] .chip-dot { background: var(--danger); border-color: var(--danger); }
-.chip[data-key="loading"] .chip-dot { border-color: var(--text-muted); }
+.chip[data-key="ready"] .chip-dot, .ready-row[data-key="ready"] .chip-dot { background: var(--ok); border-color: var(--ok); }
+.chip[data-key="busy"] .chip-dot, .ready-row[data-key="busy"] .chip-dot { background: var(--accent); border-color: var(--accent); }
+.chip[data-key="signin"] .chip-dot, .ready-row[data-key="signin"] .chip-dot { background: var(--warn); border-color: var(--warn); }
+.chip[data-key="error"] .chip-dot, .ready-row[data-key="error"] .chip-dot { background: var(--danger); border-color: var(--danger); }
+.chip[data-key="loading"] .chip-dot, .ready-row[data-key="loading"] .chip-dot { border-color: var(--text-muted); }
 .chip[aria-pressed="false"] .chip-dot { border-style: dashed; }
-.chip-state { font-size: 11.5px; color: var(--text-muted); }
+.chip-state { font-size: 12px; color: var(--text-muted); }
 .chip-state:empty { display: none; }
 .chip[data-key="signin"] .chip-state { color: var(--warn); }
 .chip[data-key="error"] .chip-state { color: var(--danger); }
 
 .composer-actions { display: flex; align-items: center; gap: var(--space-1); flex: none; }
-.hint { font-family: var(--font-mono); font-size: 11px; color: var(--text-subtle); margin: 0 var(--space-1); }
+.hint { font-size: 12px; line-height: 1.4; color: var(--text-muted); font-variant-numeric: tabular-nums; margin: 0 var(--space-1); }
 
 .attachments { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .attachment-chip {
@@ -611,7 +699,7 @@ body[data-view="answers"] .sites-bar { display: none; }
   border: 1px solid var(--divider-strong); border-radius: var(--radius);
   padding: 2px 4px 2px 8px; font-size: 12px; background: var(--bg);
 }
-.attachment-chip .size { color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; }
+.attachment-chip .size { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .attachment-chip .remove { border: 0; background: none; cursor: pointer; font-size: 15px; color: var(--text-muted); padding: 0 4px; }
 
 .library-popup {
@@ -662,10 +750,18 @@ body[data-view="answers"] .sites-bar { display: none; }
 
 /* ---------- Small screens ---------- */
 
+/* Chips take their own line when they and the composer actions do not fit. */
+@media (max-width: 1000px) {
+  .composer-row { flex-wrap: wrap; }
+  .chips { flex-basis: 100%; }
+  .composer-actions { margin-left: auto; }
+}
+
 @media (max-width: 720px) {
   .topbar { padding: 6px var(--space-3); gap: 4px var(--space-3); }
   .top-actions { margin-left: 0; width: 100%; overflow-x: auto; flex-wrap: nowrap; }
-  .conversation { padding: var(--space-4) var(--space-3) var(--space-6); }
+  .conversation, .empty { padding: var(--space-4) var(--space-3) var(--space-6); }
+  .ready-row { min-height: 96px; }
   .answer { padding: var(--space-3); }
   .composer { padding: var(--space-2) var(--space-3); }
   .composer-row { flex-wrap: wrap; }

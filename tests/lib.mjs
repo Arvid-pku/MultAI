@@ -184,7 +184,8 @@ function stubHtml(id, scenario) {
   const SAMPLES = ${JSON.stringify(SAMPLES)};
   const LONG = ${JSON.stringify(LONG)};
   const composer = document.querySelector('main textarea, main [contenteditable="true"]');
-  const send = document.getElementById('stub-send');
+  // Qwen's send button keeps the id its content script looks for.
+  const send = document.getElementById('stub-send') || document.getElementById('send-message-button');
   const input = document.querySelector('input[type=file]');
   const thread = document.getElementById('thread');
   const html = s => { const t = document.createElement('template'); t.innerHTML = s; return t.content.firstChild; };
@@ -264,7 +265,15 @@ function stubHtml(id, scenario) {
     if (typedOnce) return;
     typedOnce = true;
     window.__typing.push({ active: document.activeElement === composer, hasFocus: document.hasFocus() });
+    // 'slowsend': the send button becomes enabled 2.5 s after typing starts
+    // (the content scripts wait up to 4 s for it), so the prompt is accepted late.
+    if (SCENARIO === 'slowsend' && send) setTimeout(() => { send.disabled = false; send.removeAttribute('aria-disabled'); }, 2500);
   };
+  if (SCENARIO === 'slowsend' && send) {
+    const lock = () => { send.disabled = true; send.setAttribute('aria-disabled', 'true'); };
+    lock();
+    send.addEventListener('click', () => setTimeout(lock, 0));
+  }
   if (composer) {
     composer.addEventListener('beforeinput', record, true);
     composer.addEventListener('input', record, true);

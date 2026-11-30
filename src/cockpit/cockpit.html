@@ -34,8 +34,8 @@
     <section class="sites" id="sites" aria-label="Sites">
       <div class="sites-bar" id="sites-bar">
         <p class="sites-intro" id="sites-intro" hidden>
-          Sign in to each site below. A model is ready when its chip under the text box shows a filled dot.
-          <button type="button" class="btn-ghost" id="intro-go">Go to Answers</button>
+          Sign in on each site marked "sign in". A model is ready when its chip under the text box shows a filled dot.
+          <button type="button" class="btn-ghost" id="intro-go">Back to Answers</button>
         </p>
         <div class="tab-bar" id="tab-bar" role="group" aria-label="Sites"></div>
         <div class="sites-controls">
@@ -67,8 +67,13 @@
       <div class="conversation" id="conversation" aria-live="off"></div>
       <div class="empty" id="empty">
         <h1 class="empty-title">Ask once, read every answer here.</h1>
-        <p class="empty-text">Type below and press <kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd>. Each selected model's answer appears side by side as it is written. Follow-up questions add rounds below.</p>
+        <p class="empty-text">Type below and press <kbd data-mod>Ctrl</kbd> <kbd>Enter</kbd>. Each selected model answers in its own column, side by side. Follow-up questions add rounds below.</p>
         <p class="empty-text" id="empty-none-ready" hidden>No site is ready yet. <button type="button" class="link inline" id="empty-sites">Open Sites</button> to sign in.</p>
+        <div class="ready" id="ready">
+          <ol class="ready-list" id="ready-list" aria-label="Models that will answer"></ol>
+          <p class="ready-foot" id="ready-foot">Change the selection with the chips under the text box.</p>
+          <p class="empty-text" id="ready-none" hidden>No model is selected. Turn one on with the chips under the text box.</p>
+        </div>
         <div class="empty-recent" id="empty-recent" hidden>
           <h2>Recent questions</h2>
           <ul id="empty-recent-list"></ul>

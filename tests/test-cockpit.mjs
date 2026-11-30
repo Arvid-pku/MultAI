@@ -1,7 +1,7 @@
 // End-to-end tests of the cockpit and the settings page against stub
 // providers (see lib.mjs). Every check asserts a result. Usage:
 //   node tests/test-cockpit.mjs [section ...]
-// Sections: firstrun answers judge history failsafe errors focus reading long sites keys composer layout options
+// Sections: firstrun sendrace answers judge history failsafe errors focus reading long sites keys composer layout options
 import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
@@ -83,16 +83,108 @@ const browser = await launch();
 try {
 
 if (run('firstrun')) {
-  const { page, problems, ctx } = await openCockpit(browser, {});
-  const ready = await waitReady(page, FOUR);
-  check('first run: default four models become ready', ready);
-  check('first run: opens the Sites view with one sign-in instruction', (await page.getAttribute('body', 'data-view')) === 'sites' && await page.isVisible('#sites-intro') && /Sign in to each site/.test(await page.textContent('#sites-intro')));
-  check('first run: seven chips, four selected', (await page.$$eval('#chips .chip', cs => cs.map(c => c.getAttribute('aria-pressed')).join())) === 'true,true,true,true,false,false,false');
-  check('first run: four panes in the Sites view', (await page.$$eval('.pane:not(.is-hidden)', ps => ps.length)) === 4);
-  check('first run: send hint names the platform key', /^(Cmd|Ctrl)\+Enter$/.test(await page.textContent('#send-hint')));
-  await page.click('#intro-go');
-  check('first run: "Go to Answers" shows the empty Answers view', (await page.getAttribute('body', 'data-view')) === 'answers' && await page.isVisible('#empty'));
-  check('first run: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+  const rows = page => page.$$eval('#ready-list .ready-row', rs => rs.map(r => ({ id: r.dataset.provider, key: r.dataset.key, num: r.querySelector('.ready-num')?.textContent, word: r.querySelector('.ready-state')?.textContent, open: !!r.querySelector('.ready-open') && getComputedStyle(r.querySelector('.ready-open')).display !== 'none' })));
+  {
+    const { page, problems, ctx } = await openCockpit(browser, {});
+    check('first run: opens the Answers view with the empty state', (await page.getAttribute('body', 'data-view')) === 'answers' && await page.isVisible('#empty'));
+    const early = await rows(page);
+    check('first run: the empty state lists the four selected models in order, numbered', early.map(r => r.id).join() === FOUR.join() && early.map(r => r.num).join() === '1,2,3,4' && (await page.getAttribute('#ready-list', 'aria-label')) === 'Models that will answer', JSON.stringify(early));
+    const ready = await waitReady(page, FOUR);
+    check('first run: default four models become ready', ready);
+    await page.waitForTimeout(800);
+    const r = await rows(page);
+    check('first run: each row says "ready" and has no Open site button', r.length === 4 && r.every(x => x.key === 'ready' && x.word === 'ready' && !x.open), JSON.stringify(r));
+    check('first run: seven chips, four selected', (await page.$$eval('#chips .chip', cs => cs.map(c => c.getAttribute('aria-pressed')).join())) === 'true,true,true,true,false,false,false');
+    check('first run: four panes exist under the reading layer', (await page.$$eval('.pane:not(.is-hidden)', ps => ps.length)) === 4);
+    check('first run: send hint names the platform key', /^(Cmd|Ctrl)\+Enter$/.test(await page.textContent('#send-hint')));
+    await page.screenshot({ path: path.join(OUT, 'firstrun-1440x900.png') });
+    const sheet = await page.evaluate(() => {
+      const l = document.getElementById('ready-list');
+      const cs = getComputedStyle(l);
+      return { bw: cs.borderTopWidth, bc: cs.borderTopColor, title: Math.round(document.querySelector('.empty-title').getBoundingClientRect().left), list: Math.round(l.getBoundingClientRect().left), rows: [...l.children].map(r => { const b = r.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.width)]; }) };
+    });
+    check('blank sheet: an ink rule (2 px, text colour) over four columns side by side, each at least 300 px wide, aligned with the headline', sheet.bw === '2px' && sheet.bc === 'rgb(27, 30, 36)' && sheet.rows.length === 4 && sheet.rows.every(([t, w]) => t === sheet.rows[0][0] && w >= 300) && Math.abs(sheet.title - sheet.list) <= 1, JSON.stringify(sheet));
+    await sendPrompt(page, Q1);
+    await page.waitForSelector('#conversation .round');
+    await page.waitForTimeout(300);
+    const roundRule = await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.round-answers')); return { bw: c.borderTopWidth, bc: c.borderTopColor, left: Math.round(document.querySelector('.round-prompt').getBoundingClientRect().left) }; });
+    check('blank sheet: a round has the same ink rule and its question starts where the empty headline started', roundRule.bw === '2px' && roundRule.bc === 'rgb(27, 30, 36)' && Math.abs(roundRule.left - sheet.title) <= 1, JSON.stringify(roundRule));
+    await waitRound(page, 0);
+    await page.click('[data-view-btn="sites"]');
+    await page.waitForTimeout(200);
+    check('first run: with every model ready the Sites view shows no sign-in bar', await page.isHidden('#sites-intro'));
+    check('first run: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+    await ctx.close();
+  }
+  {
+    const { page, problems, ctx } = await openCockpit(browser, { scenarios: { claude: 'loggedout' } });
+    await waitReady(page, FOUR);
+    await page.waitForFunction(() => document.querySelector('#ready-list .ready-row[data-provider="claude"]')?.dataset.key === 'signin', null, { timeout: 8000 }).catch(() => {});
+    const c = (await rows(page)).find(x => x.id === 'claude');
+    check('first run: a signed-out model\'s row says "needs sign-in" and offers Open site', c.key === 'signin' && c.word === 'needs sign-in' && c.open, JSON.stringify(c));
+    await page.screenshot({ path: path.join(OUT, 'firstrun-signin-1440x900.png') });
+    await page.click('#ready-list .ready-row[data-provider="claude"] .ready-open');
+    await page.waitForTimeout(200);
+    const site = await page.evaluate(() => ({ view: document.body.dataset.view, mode: document.getElementById('grid').dataset.mode, top: document.querySelector('.pane.is-top')?.dataset.provider, intro: !document.getElementById('sites-intro').hidden && document.getElementById('sites-intro').offsetParent !== null, text: document.getElementById('sites-intro').textContent }));
+    check('first run: Open site shows that site alone in Sites, with the sign-in bar', site.view === 'sites' && site.mode === 'focus' && site.top === 'claude' && site.intro && site.text.includes('marked "sign in"'), JSON.stringify(site));
+    await page.click('#intro-go');
+    check('first run: "Back to Answers" returns to the Answers view', (await page.getAttribute('body', 'data-view')) === 'answers' && await page.isVisible('#empty'));
+    check('first run (signed out): no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+    await ctx.close();
+  }
+  {
+    const { page, problems, ctx } = await openCockpit(browser, { width: 390, height: 844 });
+    await waitReady(page, FOUR);
+    await page.waitForTimeout(800);
+    const fit = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, rows: [...document.querySelectorAll('#ready-list .ready-row')].map(r => { const b = r.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right), Math.round(b.top)]; }) }));
+    const tops = [...new Set(fit.rows.map(r => r[2]))];
+    check('first run 390x844: the rows fit as two rows of two, no horizontal scroll', fit.sw <= 390 && fit.rows.length === 4 && fit.rows.every(([l, r]) => l >= 0 && r <= 390) && tops.length === 2 && fit.rows.filter(r => r[2] === tops[0]).length === 2, JSON.stringify(fit));
+    await page.screenshot({ path: path.join(OUT, 'firstrun-390x844.png') });
+    check('first run 390x844: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+    await ctx.close();
+  }
+  {
+    const { page, problems, ctx } = await openCockpit(browser, { storage: { 'multai.state': { crew: ALL, view: 'answers' } } });
+    await waitReady(page, ALL);
+    await page.waitForTimeout(800);
+    const rows7 = await page.$$eval('#ready-list .ready-row', rs => rs.map(r => { const b = r.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.width)]; }));
+    check('blank sheet: seven models make seven columns on one line, each at least 170 px wide', rows7.length === 7 && rows7.every(([t, w]) => t === rows7[0][0] && w >= 170), JSON.stringify(rows7));
+    await page.screenshot({ path: path.join(OUT, 'firstrun-7-1440x900.png') });
+    check('first run (seven): no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+    await ctx.close();
+  }
+  {
+    const { page, problems, ctx } = await openCockpit(browser, { scenarios: { claude: 'loggedout' }, colorScheme: 'dark' });
+    await waitReady(page, FOUR);
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: path.join(OUT, 'firstrun-dark-1440x900.png') });
+    check('first run (dark): no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
+    await ctx.close();
+  }
+}
+
+if (run('sendrace')) {
+  // Grok accepts the prompt about 2.5 s late (its send button stays disabled);
+  // the other columns must not wait for it.
+  const { page, problems, ctx } = await openCockpit(browser, { storage: answersState, scenarios: { grok: 'slowsend' } });
+  check('sendrace: four stub sites ready', await waitReady(page, FOUR));
+  await page.waitForTimeout(500);
+  await sendPrompt(page, Q1);
+  await page.waitForSelector('#conversation .round', { timeout: 1500 });
+  await page.waitForTimeout(2000);
+  const at2 = await answers(page, 0);
+  const st = id => at2.find(a => a.id === id);
+  check('sendrace: 2 s after sending, the three fast columns are writing with text and Grok is waiting',
+    ['chatgpt', 'claude', 'gemini'].every(id => st(id).state === 'writing' && st(id).text.trim().length > 0 && !/^Waiting for/.test(st(id).text)) && st('grok').state === 'waiting',
+    JSON.stringify(at2.map(a => [a.id, a.state, a.text.slice(0, 30)])));
+  await page.screenshot({ path: path.join(OUT, 'sendrace-2s-1440x900.png') });
+  const done = await waitRound(page, 0, 30000);
+  const fin = await answers(page, 0);
+  check('sendrace: all four finish without a note', done && fin.every(a => a.state === 'finished' && !a.note), JSON.stringify(fin.map(a => [a.id, a.state, a.note])));
+  const claudeSecs = Number((/^(\d+(?:\.\d)?) s/.exec(fin.find(a => a.id === 'claude').stats) || [])[1]);
+  check('sendrace: Claude\'s time is counted from its own send (under 5.0 s)', claudeSecs > 0 && claudeSecs < 5.0, fin.find(a => a.id === 'claude').stats);
+  check('sendrace: Grok received the prompt once', (await stubEval(page, 'grok', () => window.__sent.length)) === 1);
+  check('sendrace: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
   await ctx.close();
 }
 
@@ -123,6 +215,9 @@ if (run('answers') || run('judge') || run('history')) {
   check('answers: all four finish', done1 && r1.every(a => a.state === 'finished'), JSON.stringify(r1.map(a => [a.id, a.state, a.note])));
   check('answers: every answer grew at least three times while written', r1.every(a => a.updates >= 3), JSON.stringify(r1.map(a => [a.id, a.updates])));
   check('answers: each finished answer shows a duration and a length', r1.every(a => /^\d+(\.\d)? s, \d+ words?$/.test(a.stats)), JSON.stringify(r1.map(a => a.stats)));
+  const heads = await page.$$eval('#conversation .round:nth-child(1) .round-answers > .answer', as => as.map(a => ({ num: a.querySelector('.answer-num')?.textContent, foot: Math.round(a.querySelector('.answer-actions').getBoundingClientRect().height), order: [...a.querySelectorAll('.answer-actions button')].map(b => b.dataset.act).join() })));
+  check('answers: the columns are numbered 1 to 4', heads.map(x => x.num).join() === '1,2,3,4', JSON.stringify(heads));
+  check('answers: each column\'s actions are on one line (at most 34 px high), Read again last', heads.every(x => x.foot <= 34 && x.order === 'copy,quote,read,site,read-again'), JSON.stringify(heads));
   const md = await page.$eval('#conversation .round .answer[data-provider="chatgpt"] .answer-body', b => ({ pre: b.querySelectorAll('pre').length, ul: b.querySelectorAll('ul').length, ol: b.querySelectorAll('ol').length, table: b.querySelectorAll('table').length, code: b.querySelector('pre code')?.textContent || '' }));
   check('answers: the Markdown answer is typeset with pre, ul and table', md.pre === 1 && md.ul >= 1 && md.table === 1 && md.code.includes('items.reverse()'), JSON.stringify(md));
   const copies = {};
@@ -172,6 +267,33 @@ if (run('answers') || run('judge') || run('history')) {
   check('round actions: Export writes the prompt and every answer as Markdown', exported.includes(`## Prompt\n\n${Q1}`) && ['ChatGPT', 'Claude', 'Gemini', 'Grok'].every(n => exported.includes(`## ${n}\n`)) && exported.includes('```python'), exported.slice(0, 200));
   await page.click('#conversation .round:nth-child(1) [data-act="copy-round"]');
   check('round actions: Copy as Markdown copies the round', (await page.evaluate(() => navigator.clipboard.readText())).startsWith(`# ${Q1}`));
+
+  // Round 3: a long prompt is cut to three lines with "Show all".
+  const LONGQ = 'Here is the plan for the release notes of our small tool. '.repeat(12).trim() + '\nWhat would you change?';
+  await sendPrompt(page, LONGQ);
+  await page.waitForSelector('#conversation .round:nth-child(3)');
+  await page.waitForTimeout(300);
+  const lp = await page.$eval('#conversation .round:nth-child(3)', r => { const t = r.querySelector('.round-prompt'); const m = r.querySelector('.round-more'); return { ch: t.clientHeight, sh: t.scrollHeight, more: !m.hidden && m.offsetParent !== null, label: m.textContent }; });
+  check('round head: a long prompt is cut to three lines with "Show all"', LONGQ.length > 650 && lp.ch <= 3 * 20 * 1.3 + 2 && lp.sh > lp.ch && lp.more && lp.label === 'Show all', JSON.stringify(lp));
+  await page.screenshot({ path: path.join(OUT, 'round-long-prompt-1440x900.png') });
+  await page.click('#conversation .round:nth-child(3) .round-more');
+  const lp2 = await page.$eval('#conversation .round:nth-child(3)', r => { const t = r.querySelector('.round-prompt'); return { ch: t.clientHeight, sh: t.scrollHeight, label: r.querySelector('.round-more').textContent }; });
+  check('round head: "Show all" shows the whole prompt and becomes "Show less"', lp2.sh === lp2.ch && lp2.ch > lp.ch && lp2.label === 'Show less', JSON.stringify(lp2));
+  await waitRound(page, 2);
+
+  // Round 4: a quote is folded under a short headline.
+  await page.click('#conversation .round:nth-child(1) .answer[data-provider="grok"] [data-act="quote"]');
+  await page.keyboard.type('Which one is fastest?');
+  await page.press('#prompt', `${mod}+Enter`);
+  await page.waitForSelector('#conversation .round:nth-child(4)');
+  await page.waitForTimeout(300);
+  const qr = await page.$eval('#conversation .round:nth-child(4)', r => ({ title: r.querySelector('.round-prompt').textContent, quotes: [...r.querySelectorAll('details.round-quote')].map(d => ({ summary: d.querySelector('summary').textContent, open: d.open })) }));
+  const sentQ = await stubEval(page, 'claude', () => window.__sent[window.__sent.length - 1]);
+  check('round head: a quoted round shows the question as its headline and the quote folded', qr.title === 'Which one is fastest?' && qr.quotes.length === 1 && qr.quotes[0].summary === 'Quoted from Grok' && !qr.quotes[0].open, JSON.stringify(qr));
+  check('round head: the sent prompt still starts with the quote', /^Grok said:\n> Short answer/.test(sentQ), sentQ.slice(0, 80));
+  await page.evaluate(() => document.querySelector('#conversation .round:nth-child(4)').scrollIntoView({ block: 'start' }));
+  await page.screenshot({ path: path.join(OUT, 'round-quote-1440x900.png') });
+  await waitRound(page, 3);
   check('answers: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
 }
 
@@ -181,7 +303,16 @@ if (historyPage && (run('judge') || run('history'))) {
   await page.click('#conversation .round:nth-child(1) [data-act="judge"]');
   const editor = '#conversation .round:nth-child(1) .judge-editor';
   check('judge: the editor opens inside the round with every answer ticked', await page.isVisible(editor) && (await page.$$eval(`${editor} .judge-check input`, cs => cs.filter(c => c.checked).length)) === 4);
+  await page.uncheck(`${editor} input[value="claude"]`);
   await page.uncheck(`${editor} input[value="gemini"]`);
+  const byColumn = await page.inputValue(`${editor} .judge-prompt`);
+  check('judge: answers keep their column numbers in the judge prompt', byColumn.includes('Answer 1 (ChatGPT)') && byColumn.includes('Answer 4 (Grok)') && !byColumn.includes('Answer 2'), byColumn.slice(0, 400));
+  check('judge: each tick box shows the column number', (await page.$$eval(`${editor} .judge-pick .judge-check`, ls => ls.map(l => l.textContent.trim()).join())) === '1 ChatGPT,2 Claude,3 Gemini,4 Grok');
+  await page.check(`${editor} .judge-anon input`);
+  const anon = await page.inputValue(`${editor} .judge-prompt`);
+  check('judge: "Hide model names" composes "Answer 1:" without names', anon.includes('Answer 1:\n') && anon.includes('Answer 4:\n') && !anon.includes('ChatGPT') && !anon.includes('Grok'), anon.slice(0, 400));
+  await page.uncheck(`${editor} .judge-anon input`);
+  await page.check(`${editor} input[value="claude"]`);
   await page.uncheck(`${editor} input[value="grok"]`);
   const composed = await page.inputValue(`${editor} .judge-prompt`);
   check('judge: the prompt is composed from the ticked answers', composed.includes('Answer 1 (ChatGPT)') && composed.includes('Answer 2 (Claude)') && !composed.includes('(Grok)') && composed.includes(Q1), composed.slice(0, 300));
@@ -197,8 +328,11 @@ if (historyPage && (run('judge') || run('history'))) {
   const v = await page.$eval('#conversation .round:nth-child(1) .verdict', v => ({ state: v.dataset.state, updates: Number(v.dataset.updates), text: v.querySelector('.answer-body').innerText, li: v.querySelectorAll('li').length }));
   check('judge: the verdict finishes, typeset, after growing several times', v.state === 'finished' && v.updates >= 3 && v.text.includes('Sample verdict') && v.li === 2, JSON.stringify(v));
   const sentToJudge = await stubEval(page, 'grok', () => window.__sent[window.__sent.length - 1]);
-  check('judge: the edited prompt was sent from the cockpit to the judge only', sentToJudge.endsWith('Keep the verdict short.') && (await stubEval(page, 'claude', () => window.__sent.length)) === 2, sentToJudge.slice(-80));
-  await page.screenshot({ path: path.join(OUT, 'answers-verdict-1440x900.png'), fullPage: false });
+  check('judge: the edited prompt was sent from the cockpit to the judge only', sentToJudge.endsWith('Keep the verdict short.') && (await stubEval(page, 'claude', () => window.__sent.length)) === 4, sentToJudge.slice(-80));
+  const vInfo = await page.$eval('#conversation .round:nth-child(1) .verdict', v => ({ judged: v.querySelector('.verdict-judged')?.textContent, w: v.getBoundingClientRect().width }));
+  check('judge: the verdict says which columns it judged and is at most 880 px wide', vInfo.judged === 'Judged: 1 ChatGPT, 2 Claude' && vInfo.w <= 880, JSON.stringify(vInfo));
+  await page.evaluate(() => document.querySelector('#conversation .round:nth-child(1) .verdict').scrollIntoView({ block: 'center' }));
+  await page.screenshot({ path: path.join(OUT, 'judge-verdict-1440x900.png'), fullPage: false });
   check('judge: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
 }
 
@@ -207,15 +341,16 @@ if (historyPage && run('history')) {
   await page.waitForTimeout(500);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#chips .chip');
-  check('history: after reload the Answers view starts empty and lists recent questions', await page.isVisible('#empty') && (await page.$$('#empty-recent-list li')).length === 2);
+  check('history: after reload the Answers view starts empty and lists recent questions', await page.isVisible('#empty') && (await page.$$('#empty-recent-list li')).length === 3);
   await page.click('#history-btn');
   await page.waitForSelector('#history-list .history-item');
   const items = await page.$$eval('#history-list .history-item', li => li.map(x => x.querySelector('.history-prompt').textContent));
-  check('history: both rounds are listed, newest first', items.length === 2 && items[1] === Q1, JSON.stringify(items));
+  check('history: all four rounds are listed, newest first', items.length === 4 && items[3] === Q1, JSON.stringify(items));
+  check('history: a quoted round is listed by its question, not by the quote', items[0] === 'Which one is fastest?', JSON.stringify(items));
   await page.screenshot({ path: path.join(OUT, 'history-panel-1440x900.png') });
-  await page.click(`#history-list .history-item:nth-child(2) .history-open`);
-  const past = await page.evaluate(() => { const r = document.querySelector('#answers .past-round'); return r && { answers: r.querySelectorAll('.round-answers > .answer').length, pre: r.querySelectorAll('pre').length, table: r.querySelectorAll('table').length, verdict: r.querySelector('.verdict .answer-name')?.textContent, bar: !document.getElementById('past-bar').hidden }; });
-  check('history: a past round opens in the Answers layout, with its verdict', past && past.answers === 4 && past.pre >= 1 && past.table === 1 && past.verdict === 'Verdict by Grok' && past.bar, JSON.stringify(past));
+  await page.click(`#history-list .history-item:nth-child(4) .history-open`);
+  const past = await page.evaluate(() => { const r = document.querySelector('#answers .past-round'); return r && { answers: r.querySelectorAll('.round-answers > .answer').length, pre: r.querySelectorAll('pre').length, table: r.querySelectorAll('table').length, verdict: r.querySelector('.verdict .answer-name')?.textContent, judged: r.querySelector('.verdict-judged')?.textContent, bar: !document.getElementById('past-bar').hidden }; });
+  check('history: a past round opens in the Answers layout, with its verdict and its "Judged" line', past && past.answers === 4 && past.pre >= 1 && past.table === 1 && past.verdict === 'Verdict by Grok' && past.judged === 'Judged: 1 ChatGPT, 2 Claude' && past.bar, JSON.stringify(past));
   await page.screenshot({ path: path.join(OUT, 'history-past-round-1440x900.png') });
   await page.click('#past-back');
   await page.click('#history-btn');
@@ -226,7 +361,7 @@ if (historyPage && run('history')) {
   await page.click('#history-list .history-delete');
   await page.waitForTimeout(200);
   const after = (await getStorage(page))['multai.history'] || [];
-  check('history: Delete removes the round', after.length === 1 && after[0].prompt !== Q1 && (await page.$$('#history-list .history-item')).length === 0, JSON.stringify(after.map(r => r.prompt)));
+  check('history: Delete removes the round', after.length === 3 && after[0].prompt !== Q1 && (await page.$$('#history-list .history-item')).length === 0, JSON.stringify(after.map(r => r.prompt)));
   await page.fill('#history-search', '');
   await page.keyboard.press('Escape');
   check('history: Escape closes the panel', await page.isHidden('#history-panel'));
@@ -244,14 +379,14 @@ if (historyPage && run('history')) {
   check('temporary: the round finishes', await waitRound(page, 0));
   await page.waitForTimeout(300);
   const hist = (await getStorage(page))['multai.history'] || [];
-  check('temporary: the round is not stored', hist.length === 1 && !hist.some(r => r.prompt === 'A temporary question'), JSON.stringify(hist.map(r => r.prompt)));
+  check('temporary: the round is not stored', hist.length === 3 && !hist.some(r => r.prompt === 'A temporary question'), JSON.stringify(hist.map(r => r.prompt)));
   check('temporary: the round says it is not saved', /temporary, not saved/.test(await page.textContent('#conversation .round .round-meta')));
 
   // Clear history from the settings page; the open cockpit follows.
   const opts = await ctx.newPage();
   await opts.goto(`${BASE}/src/options/options.html`, { waitUntil: 'domcontentloaded' });
   await opts.waitForSelector('#history-count');
-  check('settings: the history section counts the kept rounds', /1 past question/.test(await opts.textContent('#history-count')), await opts.textContent('#history-count'));
+  check('settings: the history section counts the kept rounds', /3 past questions/.test(await opts.textContent('#history-count')), await opts.textContent('#history-count'));
   opts.once('dialog', d => d.accept());
   await opts.click('#clear-history');
   await opts.waitForTimeout(300);
@@ -305,10 +440,17 @@ if (run('failsafe')) {
   check('fail-safe: the signed-out answer shows the sign-in state at once', q.state === 'signin' && /not signed in/.test(q.note), JSON.stringify(q));
   const d = early.find(a => a.id === 'deepseek');
   check('fail-safe: a site that has not loaded shows the failed state, not a broken round', d.state === 'failed' && /has not loaded/.test(d.note), JSON.stringify(d));
+  const gaps = await page.$$eval('#conversation .round-answers > .answer', as => as.filter(a => ['qwen', 'deepseek'].includes(a.dataset.provider)).map(a => Math.round(a.querySelector('.answer-note').getBoundingClientRect().top - a.querySelector('.answer-head').getBoundingClientRect().bottom)));
+  check('fail-safe: the notice of a column without text sits directly under its head', gaps.length === 2 && gaps.every(g => g >= 0 && g <= 24), JSON.stringify(gaps));
+  check('fail-safe: the signed-out column offers "Send again"', await page.isVisible('#conversation .answer[data-provider="qwen"] [data-act="resend"]') && /then use Send again/.test(q.note), q.note);
   await page.waitForFunction((ids) => ids.every(id => document.querySelector(`#conversation .answer[data-provider="${id}"]`)?.dataset.state === 'finished'), FOUR, { timeout: 15000 }).catch(() => {});
   const mid = await answers(page, 0);
   check('fail-safe: the other answers complete', FOUR.every(id => mid.find(a => a.id === id).state === 'finished'), JSON.stringify(mid.map(a => [a.id, a.state])));
   await page.screenshot({ path: path.join(OUT, 'answers-7-1440x900.png') });
+  await page.evaluate(() => { const c = document.querySelector('#conversation .round-answers'); c.scrollLeft = c.scrollWidth; });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(OUT, 'failsafe-1440x900.png') });
+  await page.evaluate(() => { document.querySelector('#conversation .round-answers').scrollLeft = 0; });
   const done = await waitRound(page, 0, 40000);
   const m = (await answers(page, 0)).find(a => a.id === 'meta');
   check('fail-safe: the site that never answers shows "failed" with a plain reason after the stated limit', done && m.state === 'failed' && /No answer appeared within 30 seconds/.test(m.note), JSON.stringify(m));
@@ -326,6 +468,27 @@ if (run('failsafe')) {
   ctx.__scenarios.deepseek = 'ok';
   await fb.locator('[data-pane-action="retry"]').click();
   check('errors: Retry recovers a site once it answers', await waitReady(page, ['deepseek']));
+  // Send again: sign Qwen in (stub scenario), reload its pane, resend to it only.
+  ctx.__scenarios.qwen = 'ok';
+  await page.click('.pane[data-provider="qwen"] [data-pane-action="reload"]');
+  await page.waitForFunction(() => document.querySelector('#chips .chip[data-provider="qwen"]').dataset.key === 'ready', null, { timeout: 15000 }).catch(() => {});
+  await page.click('[data-view-btn="answers"]');
+  const textsBefore = (await answers(page, 0)).filter(a => a.id !== 'qwen').map(a => a.text);
+  await page.evaluate(() => { const c = document.querySelector('#conversation .round-answers'); c.scrollLeft = c.scrollWidth; });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(OUT, 'failsafe-send-again-1440x900.png') });
+  await page.click('#conversation .answer[data-provider="qwen"] [data-act="resend"]');
+  await page.waitForFunction(() => document.querySelector('#conversation .answer[data-provider="qwen"]')?.dataset.state === 'finished', null, { timeout: 20000 }).catch(() => {});
+  const afterResend = await answers(page, 0);
+  const qa = afterResend.find(a => a.id === 'qwen');
+  const sentCounts = {};
+  for (const id of FOUR) sentCounts[id] = await stubEval(page, id, () => window.__sent.length);
+  check('send again: the column reaches "finished" with the site\'s answer', qa.state === 'finished' && qa.text.includes('Use items[::-1] for a reversed copy.') && !qa.note, JSON.stringify(qa));
+  check('send again: other columns and other sites are untouched, still one round', JSON.stringify(afterResend.filter(a => a.id !== 'qwen').map(a => a.text)) === JSON.stringify(textsBefore) && FOUR.every(id => sentCounts[id] === 1) && (await page.$$('#conversation .round')).length === 1, JSON.stringify({ sentCounts, after: afterResend.map(a => a.text.slice(0, 30)) }));
+  await sendPrompt(page, 'A second question');
+  await page.waitForSelector('#conversation .round:nth-child(2)');
+  await page.waitForTimeout(300);
+  check('send again: after a second question the first round offers no "Send again"', (await page.$$('#conversation .round:nth-child(1) [data-act="resend"]:visible')).length === 0);
   check('fail-safe: no console problems', visibleProblems(problems).length === 0, problems.join('\n'));
   await ctx.close();
 }
@@ -504,12 +667,25 @@ if (run('long')) {
   await page.waitForTimeout(500);
   await sendPrompt(page, Q1);
   await page.waitForTimeout(4200);
-  const follow = await page.$eval('#conversation .answer[data-provider="chatgpt"]', a => ({ state: a.dataset.state, top: a.scrollTop, tall: a.closest('.round').classList.contains('is-tall') }));
-  check('long: while written, a long column follows the new text', follow.state === 'writing' && follow.tall && follow.top > 100, JSON.stringify(follow));
+  const still = await page.$eval('#conversation .answer[data-provider="chatgpt"]', a => ({ state: a.dataset.state, top: a.scrollTop, tall: a.closest('.round').classList.contains('is-tall'), more: a.classList.contains('has-more'), stats: a.querySelector('.answer-stats').textContent }));
+  check('long: while written, a long column stays at its start and shows the word count', still.state === 'writing' && still.tall && still.top === 0 && still.more && /^\d[\d,]* words$/.test(still.stats), JSON.stringify(still));
   await waitRound(page, 0, 40000);
-  await page.evaluate(() => { const r = document.querySelector('#conversation .round'); const st = document.getElementById('answers'); st.scrollTop += r.querySelector('.round-answers').getBoundingClientRect().top - st.getBoundingClientRect().top; });
-  await page.evaluate(() => { for (const a of document.querySelectorAll('#conversation .answer')) a.scrollTop = 0; });
+  const tops = await page.$$eval('#conversation .round-answers > .answer', as => as.map(a => a.scrollTop));
+  check('long: after the round finishes no column has scrolled by itself', tops.every(t => t === 0), JSON.stringify(tops));
+  await page.evaluate(() => document.querySelector('#conversation .round').scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(200);
+  const fits = await page.evaluate(() => {
+    const st = document.getElementById('answers').getBoundingClientRect();
+    const composerTop = document.getElementById('composer').getBoundingClientRect().top;
+    const r = document.querySelector('#conversation .round');
+    return {
+      composerTop,
+      foots: [...r.querySelectorAll('.round-answers .answer-actions')].map(f => Math.round(f.getBoundingClientRect().bottom)),
+      judge: Math.round(r.querySelector('[data-act="judge"]').getBoundingClientRect().bottom),
+      heads: [...r.querySelectorAll('.answer-head')].map(h => { const b = h.getBoundingClientRect(); return b.top >= st.top - 1 && b.bottom <= st.bottom + 1; })
+    };
+  });
+  check('long: with the round at the top, every column footer and the judge button are above the composer and every head is inside the stage', fits.foots.length === 4 && fits.foots.every(b => b <= fits.composerTop) && fits.judge <= fits.composerTop && fits.heads.every(Boolean), JSON.stringify(fits));
   const info = await page.evaluate(() => {
     const st = document.getElementById('answers').getBoundingClientRect();
     const cols = [...document.querySelectorAll('#conversation .round-answers > .answer')];
@@ -603,6 +779,7 @@ if (run('keys') || run('composer')) {
   check('keys: Ctrl+Shift+C switches back to Answers', (await page.getAttribute('body', 'data-view')) === 'answers');
   await page.keyboard.press('Alt+Digit2');
   check('keys: Alt+2 in Answers reads the second answer of the latest round alone', (await page.$eval('#conversation .round:last-child', r => r.dataset.reading)) === 'claude');
+  check('keys: in the single-answer view the open answer has no "Read alone" link', await page.isHidden('#conversation .round:last-child .answer.is-reading [data-act="read"]'));
   await page.keyboard.press('Escape');
   check('keys: Escape returns to all answers', !(await page.$eval('#conversation .round:last-child', r => r.dataset.reading || '')));
   // Tab order: from the composer backwards we reach round actions; buttons
@@ -632,25 +809,55 @@ if (run('layout')) {
     { w: 1440, h: 900, crew: ALL.filter(id => id !== 'meta'), name: 'answers-7-1440x900-layout', all7: true },
     { w: 800, h: 600, crew: ['chatgpt', 'claude', 'gemini'], name: 'answers-3-800x600' },
     { w: 390, h: 844, crew: ['chatgpt', 'claude', 'gemini'], name: 'answers-3-390x844' },
-    { w: 1440, h: 900, crew: FOUR, name: 'answers-4-1440x900-dark', colorScheme: 'dark' }
+    { w: 1440, h: 900, crew: FOUR, name: 'answers-4-1440x900-dark', colorScheme: 'dark' },
+    { w: 1280, h: 800, crew: FOUR, name: 'answers-4-1280x800' },
+    { w: 800, h: 600, crew: ALL, name: 'chips-7-800x600', chipsOnly: true },
+    { w: 390, h: 844, crew: ALL, name: 'chips-7-390x844', chipsOnly: true }
   ];
   for (const c of cases) {
     const crew = c.all7 ? ALL : c.crew;
     const scenarios = c.all7 ? { qwen: 'loggedout' } : {};
     const { page, problems, ctx } = await openCockpit(browser, { width: c.w, height: c.h, storage: { 'multai.state': { crew, view: 'answers' } }, scenarios, colorScheme: c.colorScheme });
+    if (c.chipsOnly) {
+      await page.click('#chips .chip[data-provider="meta"]');   // one chip off, so both chip styles show
+      await page.waitForTimeout(300);
+      const ch = await page.evaluate(() => {
+        const box = document.getElementById('chips');
+        const outside = [...box.querySelectorAll('.chip')].filter(x => { const r = x.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight; }).map(x => x.dataset.provider);
+        const c = document.getElementById('composer').getBoundingClientRect();
+        return { outside, scroll: box.scrollWidth <= box.clientWidth, composer: c.top >= 0 && c.bottom <= innerHeight + 1, lines: new Set([...box.querySelectorAll('.chip')].map(x => Math.round(x.getBoundingClientRect().top))).size };
+      });
+      check(`layout ${c.name}: all seven chips inside the window, no sideways scrolling, composer visible`, ch.outside.length === 0 && ch.scroll && ch.composer, JSON.stringify(ch));
+      await page.screenshot({ path: path.join(OUT, `${c.name}.png`) });
+      check(`layout ${c.name}: no console problems`, visibleProblems(problems).length === 0, problems.join('\n'));
+      await ctx.close();
+      continue;
+    }
     await waitReady(page, crew.filter(id => id !== 'qwen'));
     await page.waitForTimeout(600);
     await sendPrompt(page, Q1);
     await page.waitForTimeout(9000);
     const probs = await layoutProblems(page);
     check(`layout ${c.name}: no overlap, nothing clipped, composer visible`, probs.length === 0, probs.join('; '));
+    if (c.w === 1440 && !c.all7 && c.colorScheme !== 'dark') {
+      const look = await page.evaluate(() => ({ off: getComputedStyle(document.querySelector('#chips .chip[aria-pressed="false"]')).color, font: getComputedStyle(document.querySelector('.answer-stats')).fontFamily }));
+      check('layout: unselected chips use the new subtle colour (light) and stats are not monospace', look.off === 'rgb(105, 112, 128)' && !/mono/i.test(look.font), JSON.stringify(look));
+    }
+    if (c.colorScheme === 'dark') {
+      const off = await page.evaluate(() => getComputedStyle(document.querySelector('#chips .chip[aria-pressed="false"]')).color);
+      check('layout dark: unselected chips use the new subtle colour', off === 'rgb(138, 147, 161)', off);
+    }
+    if (c.w === 1280) {
+      const info = await page.evaluate(() => { const r = document.querySelector('#conversation .round'); return { overflow: r.dataset.overflow, cols: [...r.querySelectorAll('.round-answers > .answer')].map(a => { const b = a.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right), new Set([...a.querySelectorAll('.answer-actions button')].map(x => Math.round(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2))).size]; }) }; });
+      check('layout 1280x800: four columns side by side inside the window, actions on one line', info.overflow === 'false' && info.cols.length === 4 && info.cols.every(([l, r, lines]) => l >= 0 && r <= 1280 && lines === 1), JSON.stringify(info));
+    }
     if (c.w === 1440 && !c.all7) {
       const cols = await page.$$eval('#conversation .round .round-answers > .answer', as => as.map(a => { const r = a.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
       check(`layout ${c.name}: four answers side by side, all inside the window`, cols.length === 4 && cols.every(([l, r]) => l >= 0 && r <= 1440), JSON.stringify(cols));
     }
     if (c.all7) {
       const info = await page.evaluate(() => { const r = document.querySelector('#conversation .round'); const cols = [...r.querySelectorAll('.round-answers > .answer')].map(a => a.getBoundingClientRect().width); return { overflow: r.dataset.overflow, min: Math.min(...cols), strip: getComputedStyle(r.querySelector('.round-strip')).display, count: r.querySelector('.strip-count').textContent }; });
-      check('layout 7 models: no column under 320 px and a visible strip says what is shown', info.overflow === 'true' && info.min >= 320 && info.strip === 'flex' && /^Showing 1–4 of 7$/.test(info.count), JSON.stringify(info));
+      check('layout 7 models: no column under 300 px and a visible strip says what is shown', info.overflow === 'true' && info.min >= 300 && info.strip === 'flex' && /^Showing 1–4 of 7$/.test(info.count), JSON.stringify(info));
       await page.click('#conversation .round .strip-step:last-child');
       await page.waitForTimeout(700);
       check('layout 7 models: "Next" scrolls to the remaining answers', /^Showing 4–7 of 7$/.test(await page.textContent('#conversation .round .strip-count')), await page.textContent('#conversation .round .strip-count'));
@@ -689,6 +896,8 @@ if (run('options')) {
     check(`options ${w}x${h}: defaults shown (4 on), no horizontal scroll`, (await opts.$$('.toggle[data-provider].is-on')).length === 4 && (await opts.evaluate(() => document.documentElement.scrollWidth <= innerWidth)));
     await opts.screenshot({ path: path.join(OUT, `options-${w}x${h}.png`), fullPage: true });
   }
+  const type = await opts.evaluate(() => { const t = getComputedStyle(document.querySelector('.page-header h1')); const s = getComputedStyle(document.querySelector('section h2')); const sub = getComputedStyle(document.querySelector('.page-header .muted')); return [t.fontSize, t.fontWeight, s.fontSize, s.fontWeight, sub.fontStyle].join(); });
+  check('options: page title 24px/650, section titles 17px/650, the line under the title upright', type === '24px,650,17px,650,normal', type);
   await opts.click('.toggle[data-provider="qwen"]');
   await page.waitForTimeout(300);
   check('options: toggle stores the models and the open cockpit follows', (await getStorage(opts))['multai.state'].crew.includes('qwen') && (await page.getAttribute('#chips .chip[data-provider="qwen"]', 'aria-pressed')) === 'true');

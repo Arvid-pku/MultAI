@@ -6,21 +6,21 @@
 
 .page-header h1 {
   font-family: var(--font-display);
-  font-size: 36px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
 .page-header .muted {
   margin-top: var(--space-2);
-  font-style: italic;
   font-family: var(--font-display);
 }
 
 h2 {
   font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 500;
+  font-size: 17px;
+  font-weight: 650;
   margin-bottom: var(--space-3);
 }
 
